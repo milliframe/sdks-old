@@ -184,6 +184,7 @@ export class MilliframeClient {
 	readonly runtime: ClientRuntime;
 	readonly baseUrl: string;
 	readonly timeoutMs: number;
+	readonly transferTimeoutMs: number | null;
 	readonly maxRetries: number;
 	readonly retryBackoffMs: number;
 
@@ -206,8 +207,14 @@ export class MilliframeClient {
 			throw new ValidationError('maxRetries must be >= 0.', { code: 'invalid_request' });
 		}
 
+		const transferTimeoutMs = options.transferTimeoutMs ?? null;
+		if (transferTimeoutMs !== null && transferTimeoutMs <= 0) {
+			throw new ValidationError('transferTimeoutMs must be > 0.', { code: 'invalid_request' });
+		}
+
 		this.runtime = runtime;
 		this.timeoutMs = timeoutMs;
+		this.transferTimeoutMs = transferTimeoutMs;
 		this.maxRetries = maxRetries;
 		this.retryBackoffMs = options.retryBackoffMs ?? 500;
 		this.fetchImpl = options.fetch ?? globalThis.fetch;
@@ -277,13 +284,14 @@ export class MilliframeClient {
 		options: {
 			body?: BodyInit;
 			headers?: Record<string, string>;
-			timeoutMs?: number;
+			/** `null`: no limit at all (a transfer whose length nobody knows beforehand). */
+			timeoutMs?: number | null;
 			retryable?: boolean;
 		} = {}
 	): Promise<Response> {
 		validateHttpUrl(url);
 		const attempts = options.retryable ? this.maxRetries + 1 : 1;
-		const timeout = options.timeoutMs ?? this.timeoutMs;
+		const timeout = options.timeoutMs === undefined ? this.timeoutMs : options.timeoutMs;
 
 		for (let attempt = 0; attempt < attempts; attempt += 1) {
 			let response: Response;
@@ -292,7 +300,7 @@ export class MilliframeClient {
 					method,
 					body: options.body,
 					headers: options.headers,
-					signal: AbortSignal.timeout(timeout)
+					...(timeout === null ? {} : { signal: AbortSignal.timeout(timeout) })
 				});
 			} catch (cause) {
 				if (options.retryable && attempt + 1 < attempts) {
@@ -486,6 +494,8 @@ export class MilliframeClient {
 		await this.requestRaw(target.upload_method || 'PUT', target.upload_url, {
 			body: toArrayBuffer(bytes),
 			headers: putHeaders,
+			// `timeoutMs` is the wait for an answer: it would cut off any upload that takes longer to send.
+			timeoutMs: this.transferTimeoutMs,
 			retryable: false
 		});
 		return target;
@@ -722,8 +732,14 @@ export class MilliframeClient {
 			}
 		}
 
-		const response = await this.requestRaw('GET', url, { headers, retryable: true });
-		const bytes = new Uint8Array(await response.arrayBuffer());
+		const response = await this.requestRaw('GET', url, { headers, timeoutMs: this.transferTimeoutMs, retryable: true });
+		let bytes: Uint8Array;
+		try {
+			bytes = new Uint8Array(await response.arrayBuffer());
+		} catch (cause) {
+			const reason = cause instanceof Error ? cause.message : String(cause);
+			throw new MilliframeError(`${url} could not be read to its end: ${reason}`, { cause });
+		}
 
 		if (verifyDigest && expectedDigest !== null) {
 			const actual = await sha256Bytes(bytes);
@@ -849,6 +865,12 @@ export class MilliframeClient {
 			return payload as InferenceEvent;
 		}
 
+		if (mode !== 'enforce' || options.sessionId !== undefined) {
+			// The Cloud API takes neither (it answers 422 to both): said here, never dropped in silence.
+			throw new ValidationError('mode and sessionId are settings of a self-hosted server; the Cloud API has neither.', {
+				code: 'invalid_request'
+			});
+		}
 		const job = await this.createJob(options);
 		if (options.wait) {
 			return this.waitForJob(job.job_id, {

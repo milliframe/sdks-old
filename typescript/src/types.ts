@@ -271,7 +271,13 @@ export interface ClientOptions {
 	apiKey?: string;
 	baseUrl?: string;
 	runtime?: ClientRuntime;
+	/** How long one request may wait for its answer, in milliseconds [30000]. */
 	timeoutMs?: number;
+	/**
+	 * The longest one upload or download may take, in milliseconds. Unset: no limit, since `timeoutMs`
+	 * would cut off every transfer that takes longer than a request's answer may.
+	 */
+	transferTimeoutMs?: number;
 	fetch?: typeof fetch;
 	maxRetries?: number;
 	retryBackoffMs?: number;

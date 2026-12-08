@@ -3,7 +3,7 @@
 Official `Apache-2.0` JavaScript and TypeScript client for [Milliframe](https://milliframe.com): compact specialist models for video, audio, image, and document analysis behind one API.
 
 - **Zero runtime dependencies** (native `fetch`, `WebAssembly`, `Worker`, and `SubtleCrypto`).
-- **Node 18+ (ESM & CommonJS) and modern browsers** with full TypeScript declarations.
+- **Node 18+ (ESM & CommonJS)** with full TypeScript declarations; in a browser, `status()` and `milliframe/browser` (the Cloud calls carry an API key and are for a server).
 - **One interface across runtimes:** Hosted Cloud API (**100% Zero Training on Customer Uploads**), self-hosted `--network=none` containers, and zero-upload client-side browser WebAssembly packs.
 
 ## Installation
@@ -34,10 +34,9 @@ const client = new MilliframeClient({ apiKey: process.env.MILLIFRAME_API_KEY });
 const job = await client.analyze({
 	data: await readFile('clip.mp4'),
 	filename: 'clip.mp4',
-	models: ['pii-video@2027.01', 'pii-audio'],
+	model: 'pii-video@2026.12',
 	output: 'both',
 	modelOptions: { 'pii-video': { blur_style: 'pixelate' } },
-	idempotencyKey: 'clip-2026-12-04-0001',
 	wait: true
 });
 

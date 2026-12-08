@@ -11,7 +11,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Iterable, Iterator, Mapping, Sequence
 
 from ._version import BASE_URL, LOCAL_SERVER_URL, USER_AGENT
 from .errors import (
@@ -135,6 +135,16 @@ def status(*, base_url: str = BASE_URL, timeout: float = 10.0) -> Status:
     return Status.from_dict(body, require_message=True)
 
 
+#: An upload goes out in pieces of this size, each under the request timeout by itself.
+_UPLOAD_PIECE_BYTES = 256 * 1024
+
+
+def _in_pieces(data: bytes) -> Iterator[bytes]:
+    view = memoryview(data)
+    for start in range(0, len(view), _UPLOAD_PIECE_BYTES):
+        yield bytes(view[start : start + _UPLOAD_PIECE_BYTES])
+
+
 class Client:
     """Unified Milliframe client for Cloud API, self-hosted containers, and local Nano."""
 
@@ -240,7 +250,7 @@ class Client:
         method: str,
         url: str,
         *,
-        body: bytes | None = None,
+        body: bytes | Iterable[bytes] | None = None,
         headers: Mapping[str, str] | None = None,
         timeout: float | None = None,
         retryable: bool = False,
@@ -394,10 +404,12 @@ class Client:
                 f"Presigned upload Content-Length ({put_headers['Content-Length']}) does not match payload size ({len(raw_bytes)})."
             )
 
+        # In pieces: `timeout` is then how long one piece may stall, and never the cap of a whole upload
+        # (handed over whole, a clip that takes longer than `timeout` to send could not be sent at all).
         self._request_raw(
             target.upload_method,
             target.upload_url,
-            body=raw_bytes,
+            body=_in_pieces(raw_bytes),
             headers=put_headers,
             retryable=False,
         )
@@ -826,6 +838,12 @@ class Client:
                 raise MilliframeError("Self-hosted POST /v1/analyze returned an unexpected payload.") from err
 
         # Cloud runtime
+        if mode != "enforce" or session_id is not None:
+            # The Cloud API takes neither (it answers 422 to both): said here, never dropped in silence.
+            raise ValidationError(
+                "mode and session_id are settings of a self-hosted server; the Cloud API has neither.",
+                code="invalid_request",
+            )
         job = self.create_job(
             source_uri=source_uri,
             file=file,

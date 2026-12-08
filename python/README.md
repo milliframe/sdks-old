@@ -38,10 +38,9 @@ client = Client(api_key="YOUR_API_KEY")  # or set MILLIFRAME_API_KEY
 
 job = client.analyze(
     file="clip.mp4",
-    models=["pii-video@2027.01", "pii-audio"],
+    model="pii-video@2026.12",
     output="both",
     model_options={"pii-video": {"blur_style": "pixelate"}},
-    idempotency_key="clip-2026-12-04-0001",
     wait=True,
 )
 
@@ -113,7 +112,7 @@ Every exception inherits from `milliframe.MilliframeError`:
 - `NotFoundError` (HTTP `404`)
 - `ConflictError` (HTTP `409`)
 - `ValidationError` (HTTP `400` / `422` and invalid arguments)
-- `RateLimitError` (HTTP `429`, with `.retry_after`)
+- `RateLimitError` (HTTP `429`; `.retry_after` when the server names a wait)
 - `ApiError` (all HTTP errors including `5xx`, with `.status_code`, `.code`, `.reasons`, `.body`)
 - `JobTimeoutError` (polling timeout in `wait_for_job`)
 - `LocalRuntimeError` (missing local CLI, weights, or optional `milliframe[local]` extras)

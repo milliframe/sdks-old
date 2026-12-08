@@ -33,7 +33,7 @@ print(state.status, state.open)
 cloud = Client(api_key="YOUR_API_KEY")  # or set MILLIFRAME_API_KEY
 job = cloud.analyze(
     file="clip.mp4",
-    models=["pii-video@2027.01", "pii-audio"],
+    model="pii-video@2026.12",
     output="both",
     model_options={"pii-video": {"blur_style": "pixelate"}},
     wait=True,
@@ -51,7 +51,7 @@ assert check.ok
 
 ## JavaScript / TypeScript quickstart (`0.1.0`)
 
-Works in Node 18+ (ESM and CommonJS) and modern browsers with zero runtime dependencies:
+Works in Node 18+ (ESM and CommonJS) with zero runtime dependencies. In a browser, `status()` and the `milliframe/browser` WebAssembly runtime work; the Cloud calls carry an API key and are for a server:
 
 ```sh
 npm install milliframe
@@ -69,7 +69,7 @@ const cloud = new MilliframeClient({ apiKey: process.env.MILLIFRAME_API_KEY });
 const job = await cloud.analyze({
 	data: new Uint8Array(videoBytes),
 	filename: 'clip.mp4',
-	model: 'pii-video@2027.01',
+	model: 'pii-video@2026.12',
 	output: 'both',
 	wait: true
 });
@@ -92,7 +92,8 @@ For zero-upload client-side execution in browsers, import `milliframe/browser` (
 
 ## Key capabilities
 
-- **Single or stacked models & CalVer pinning:** Pass `model="pii-video"` (or pin a release with `model="pii-video@2027.01"`) or stack models in one pass with `models=["pii-video", "pii-audio"]`. Choose `output="media"|"json"|"both"` and `mode="enforce"|"shadow"`.
+- **Single or stacked models & CalVer pinning:** Pass `model="pii-video"` (or pin a release with `model="pii-video@2026.12"`) or stack the models your plan has open in one pass with `models=[...]`. Choose `output="media"|"json"|"both"`; on a self-hosted server also `mode="enforce"|"shadow"` (the Cloud API has no shadow mode, and the client says so).
+- **Long transfers and retries:** `timeout` (`timeoutMs`) is how long a request may wait for its answer, never the cap of a whole upload or download. An `idempotency_key` covers one request: with a local file every run uploads anew, so to make a retry safe upload once (`upload_file` / `uploadBytes`) and submit its `source_uri` with the key.
 - **Typed error hierarchy:** Dedicated subclasses (`AuthenticationError`, `PaymentRequiredError`, `PermissionDeniedError`, `NotFoundError`, `ConflictError`, `ValidationError`, `RateLimitError`, `ApiError`, `JobTimeoutError`, `LocalRuntimeError`) all inheriting from `MilliframeError`.
 - **Chain-of-custody & webhook verification:** Pure-stdlib Python and WebCrypto TypeScript helpers validate canonical SHA-256 custody digests (`verify_custody_digest` / `verifyCustodyDigest`) and `X-Milliframe-Signature` HMAC webhooks (`verify_webhook_signature` / `verifyWebhookSignature`).
 
