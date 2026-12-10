@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 #: Default base URL for the hosted Milliframe Cloud API.
 BASE_URL = "https://api.milliframe.com"

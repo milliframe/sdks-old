@@ -1,6 +1,6 @@
 /** Package version and default endpoints for the Milliframe JavaScript/TypeScript SDK. */
 
-export const VERSION = '0.1.0';
+export const VERSION = '0.1.1';
 
 /** Default base URL for the hosted Milliframe Cloud API. */
 export const BASE_URL = 'https://api.milliframe.com';

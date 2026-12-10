@@ -1,6 +1,6 @@
 {
 	"name": "milliframe",
-	"version": "0.1.0",
+	"version": "0.1.1",
 	"description": "Official Apache-2.0 JavaScript and TypeScript client for Milliframe Cloud API, self-hosted containers, and browser WebAssembly packs.",
 	"license": "Apache-2.0",
 	"homepage": "https://milliframe.com",

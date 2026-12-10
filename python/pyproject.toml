@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "milliframe"
-version = "0.1.0"
+version = "0.1.1"
 description = "Official Apache-2.0 Python client for Milliframe Cloud API, self-hosted containers, and local Nano runtimes."
 readme = "README.md"
 requires-python = ">=3.9"
