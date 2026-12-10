@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import functools
 import hmac
+import http.client
 import json
 import mimetypes
 import os
+import socket
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Iterable, Iterator, Mapping, Sequence
+from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence
 
 from ._version import BASE_URL, LOCAL_SERVER_URL, USER_AGENT
 from .errors import (
@@ -21,6 +24,7 @@ from .errors import (
     LocalRuntimeError,
     MilliframeError,
     RateLimitError,
+    ServiceUnavailableError,
     ValidationError,
     api_error_from_response,
 )
@@ -40,6 +44,8 @@ from .verification import sha256_bytes
 
 _VALID_RUNTIMES = ("cloud", "self_hosted", "local_nano")
 _RETRYABLE_STATUS_CODES = (429, 502, 503, 504)
+#: The host a request over a Unix socket names: the socket, not the name, decides where it goes.
+_UNIX_SOCKET_BASE_URL = "http://localhost"
 _VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v", ".ts", ".mts", ".m2ts", ".mpg", ".mpeg"}
 _AUDIO_EXTS = {".wav", ".mp3", ".flac", ".ogg", ".oga", ".m4a", ".aac", ".opus", ".wma"}
 _IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff", ".bmp", ".gif", ".heic", ".avif"}
@@ -135,6 +141,39 @@ def status(*, base_url: str = BASE_URL, timeout: float = 10.0) -> Status:
     return Status.from_dict(body, require_message=True)
 
 
+class _UnixSocketConnection(http.client.HTTPConnection):
+    """HTTP/1.1 whose transport is a Unix domain socket: what ``mf-server --unix PATH`` listens on."""
+
+    def __init__(self, socket_path: str, host: str, **kwargs: Any) -> None:
+        super().__init__(host, **kwargs)
+        self._socket_path = socket_path
+
+    def connect(self) -> None:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            if isinstance(self.timeout, (int, float)):
+                sock.settimeout(self.timeout)
+            sock.connect(self._socket_path)
+        except OSError:
+            sock.close()
+            raise
+        self.sock = sock
+
+
+class _UnixSocketHandler(urllib.request.HTTPHandler):
+    def __init__(self, socket_path: str) -> None:
+        super().__init__()
+        self._socket_path = socket_path
+
+    def http_open(self, req: urllib.request.Request) -> http.client.HTTPResponse:
+        return self.do_open(functools.partial(_UnixSocketConnection, self._socket_path), req)  # type: ignore[arg-type]
+
+
+def _unix_socket_opener(socket_path: str) -> Callable[..., Any]:
+    """``urlopen`` over one Unix socket. No proxy is ever consulted: a proxy cannot reach a socket file."""
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), _UnixSocketHandler(socket_path)).open
+
+
 #: An upload goes out in pieces of this size, each under the request timeout by itself.
 _UPLOAD_PIECE_BYTES = 256 * 1024
 
@@ -159,6 +198,7 @@ class Client:
         max_retries: int = 2,
         retry_backoff_sec: float = 0.5,
         headers: Mapping[str, str] | None = None,
+        unix_socket: str | os.PathLike[str] | None = None,
     ) -> None:
         if runtime not in _VALID_RUNTIMES:
             raise ValidationError(
@@ -169,7 +209,21 @@ class Client:
             raise ValidationError("timeout must be a positive number of seconds.", code="invalid_request")
         if max_retries < 0:
             raise ValidationError("max_retries must be >= 0.", code="invalid_request")
+        if unix_socket is not None:
+            if runtime != "self_hosted":
+                raise ValidationError(
+                    "unix_socket is for a self-hosted server (runtime='self_hosted'); the Cloud API is reached over HTTPS.",
+                    code="invalid_request",
+                )
+            if not hasattr(socket, "AF_UNIX"):
+                raise ValidationError("Unix sockets are not available on this platform.", code="invalid_request")
+            unix_socket = os.fspath(unix_socket)
+            if not isinstance(unix_socket, str) or not unix_socket:
+                raise ValidationError("unix_socket must be the path of a socket file.", code="invalid_request")
 
+        #: The socket ``mf-server --unix`` listens on, when requests go there instead of to a TCP address.
+        self.unix_socket: str | None = unix_socket
+        self._socket_open = _unix_socket_opener(unix_socket) if unix_socket is not None else None
         self.runtime = runtime
         self.timeout = float(timeout)
         self.max_retries = int(max_retries)
@@ -195,13 +249,22 @@ class Client:
     @classmethod
     def from_local_server(
         cls,
-        base_url: str = LOCAL_SERVER_URL,
+        base_url: str | None = None,
         *,
+        unix_socket: str | os.PathLike[str] | None = None,
         timeout: float = 60.0,
         headers: Mapping[str, str] | None = None,
         max_retries: int = 1,
     ) -> Client:
-        """Create a client configured for a local self-hosted Milliframe HTTP server."""
+        """Create a client configured for a local self-hosted Milliframe HTTP server.
+
+        ``base_url`` is the server's TCP address (default ``http://127.0.0.1:8080``). ``unix_socket`` is
+        instead the socket file ``mf-server --unix PATH`` listens on: a container started with
+        ``--network=none`` and that folder mounted then answers a process on the host, with no network
+        at all. Over a socket ``base_url`` only names the ``Host`` header (default ``http://localhost``).
+        """
+        if base_url is None:
+            base_url = _UNIX_SOCKET_BASE_URL if unix_socket is not None else LOCAL_SERVER_URL
         return cls(
             api_key=None,
             base_url=base_url,
@@ -209,6 +272,7 @@ class Client:
             timeout=timeout,
             max_retries=max_retries,
             headers=headers,
+            unix_socket=unix_socket,
         )
 
     def __enter__(self) -> Client:
@@ -258,18 +322,24 @@ class Client:
         _validate_http_url(url, label="url")
         attempts = (self.max_retries + 1) if retryable else 1
         req_timeout = self.timeout if timeout is None else float(timeout)
+        # Over the Unix socket go only the server's own addresses; any other (a presigned link) is reached as usual.
+        over_socket = self._socket_open is not None and urllib.parse.urlsplit(url)[:2] == urllib.parse.urlsplit(self.base_url)[:2]
+        open_url = self._socket_open if over_socket and self._socket_open is not None else urllib.request.urlopen
+        where = f" over the Unix socket {self.unix_socket}" if over_socket else ""
 
         for attempt in range(attempts):
             request = urllib.request.Request(url, data=body, headers=dict(headers or {}), method=method)
             try:
-                with urllib.request.urlopen(request, timeout=req_timeout) as response:  # noqa: S310
+                with open_url(request, timeout=req_timeout) as response:  # noqa: S310
                     resp_headers = {k.lower(): v for k, v in response.headers.items()}
                     return int(response.status), resp_headers, response.read()
             except urllib.error.HTTPError as err:
                 raw_err = err.read() if hasattr(err, "read") else b""
                 resp_headers = {k.lower(): v for k, v in (err.headers.items() if err.headers else ())}
                 api_err = api_error_from_response(int(err.code), raw_err, url=url, headers=resp_headers)
-                if retryable and attempt + 1 < attempts and err.code in _RETRYABLE_STATUS_CODES:
+                # `not_open` is a state of the service, not a blip: asking again in a second changes nothing.
+                transient = not (isinstance(api_err, ServiceUnavailableError) and api_err.code == "not_open")
+                if retryable and transient and attempt + 1 < attempts and err.code in _RETRYABLE_STATUS_CODES:
                     delay = (
                         api_err.retry_after
                         if isinstance(api_err, RateLimitError) and api_err.retry_after is not None
@@ -283,7 +353,7 @@ class Client:
                     time.sleep(min(self.retry_backoff_sec * (2**attempt), 30.0))
                     continue
                 reason = getattr(err, "reason", err)
-                raise MilliframeError(f"{url} could not be reached: {reason}") from err
+                raise MilliframeError(f"{url} could not be reached{where}: {reason}") from err
 
         raise MilliframeError(f"{url} failed after {attempts} attempts.")
 

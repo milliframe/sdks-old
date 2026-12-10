@@ -19,6 +19,7 @@ export {
 	PaymentRequiredError,
 	PermissionDeniedError,
 	RateLimitError,
+	ServiceUnavailableError,
 	ValidationError,
 	type ApiErrorOptions
 } from './errors.js';
@@ -26,6 +27,7 @@ export {
 export {
 	type AnalysisMode,
 	type AnalyzeOptions,
+	type AnalyzeResult,
 	type BatchJob,
 	type ClientOptions,
 	type ClientRuntime,

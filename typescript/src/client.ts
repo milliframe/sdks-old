@@ -7,11 +7,13 @@ import {
 	LocalRuntimeError,
 	MilliframeError,
 	RateLimitError,
+	ServiceUnavailableError,
 	ValidationError,
 	apiErrorFromResponse
 } from './errors.js';
 import {
 	type AnalyzeOptions,
+	type AnalyzeResult,
 	type BatchJob,
 	type ClientOptions,
 	type ClientRuntime,
@@ -33,10 +35,13 @@ import {
 	validateMode,
 	validateOutput
 } from './types.js';
+import { unixSocketFetch } from './unix.js';
 import { sha256Bytes, toArrayBuffer } from './verification.js';
 import { BASE_URL, LOCAL_SERVER_URL } from './version.js';
 
 const RETRYABLE_STATUSES = new Set([429, 502, 503, 504]);
+/** The host a request over a Unix socket names: the socket, not the name, decides where it goes. */
+const UNIX_SOCKET_BASE_URL = 'http://localhost';
 const VIDEO_EXTS = new Set(['.mp4', '.mov', '.mkv', '.avi', '.webm', '.m4v', '.ts', '.mts', '.m2ts', '.mpg', '.mpeg']);
 const AUDIO_EXTS = new Set(['.wav', '.mp3', '.flac', '.ogg', '.oga', '.m4a', '.aac', '.opus', '.wma']);
 const IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.tif', '.tiff', '.bmp', '.gif', '.heic', '.avif']);
@@ -179,22 +184,28 @@ export async function status(options: StatusOptions = {}): Promise<Status> {
 	return { status: state, message, open: state === 'ok' };
 }
 
-/** Unified Milliframe client for Cloud API, self-hosted containers, and browser WASM runtimes. */
-export class MilliframeClient {
-	readonly runtime: ClientRuntime;
+/**
+ * Unified Milliframe client for Cloud API, self-hosted containers, and browser WASM runtimes. The runtime is
+ * also the type parameter (inferred from `runtime`, `'cloud'` when none is given), so `analyze()` is typed as
+ * what that runtime gives back: a `BatchJob` on the Cloud, an `InferenceEvent` from a server or a browser pack.
+ */
+export class MilliframeClient<R extends ClientRuntime = 'cloud'> {
+	readonly runtime: R;
 	readonly baseUrl: string;
 	readonly timeoutMs: number;
 	readonly transferTimeoutMs: number | null;
 	readonly maxRetries: number;
 	readonly retryBackoffMs: number;
+	/** The socket `mf-server --unix` listens on, when requests go there instead of to a TCP address. */
+	readonly unixSocket?: string;
 
 	private readonly apiKey?: string;
 	private readonly fetchImpl: typeof fetch;
 	private readonly extraHeaders: Record<string, string>;
 	private readonly localAdapter?: LocalAnalyzeAdapter;
 
-	constructor(options: ClientOptions = {}) {
-		const runtime: ClientRuntime = options.runtime ?? 'cloud';
+	constructor(options: ClientOptions<R> = {}) {
+		const runtime = (options.runtime ?? 'cloud') as R;
 		if (runtime !== 'cloud' && runtime !== 'self_hosted' && runtime !== 'browser_wasm') {
 			throw new ValidationError(`Invalid runtime ${JSON.stringify(runtime)}.`, { code: 'invalid_request' });
 		}
@@ -212,7 +223,23 @@ export class MilliframeClient {
 			throw new ValidationError('transferTimeoutMs must be > 0.', { code: 'invalid_request' });
 		}
 
+		if (options.unixSocket !== undefined) {
+			if (runtime !== 'self_hosted') {
+				throw new ValidationError(
+					"unixSocket is for a self-hosted server (runtime: 'self_hosted'); the Cloud API is reached over HTTPS.",
+					{ code: 'invalid_request' }
+				);
+			}
+			if (typeof options.unixSocket !== 'string' || options.unixSocket.length === 0) {
+				throw new ValidationError('unixSocket must be the path of a socket file.', { code: 'invalid_request' });
+			}
+			if (options.fetch !== undefined) {
+				throw new ValidationError('Pass unixSocket or fetch, not both.', { code: 'invalid_request' });
+			}
+		}
+
 		this.runtime = runtime;
+		this.unixSocket = options.unixSocket;
 		this.timeoutMs = timeoutMs;
 		this.transferTimeoutMs = transferTimeoutMs;
 		this.maxRetries = maxRetries;
@@ -229,16 +256,29 @@ export class MilliframeClient {
 			options.baseUrl ??
 			(runtime !== 'browser_wasm' && envBase ? envBase : runtime === 'self_hosted' ? LOCAL_SERVER_URL : BASE_URL);
 		this.baseUrl = runtime === 'browser_wasm' ? resolvedBase.replace(/\/+$/, '') : validateHttpUrl(resolvedBase);
+		if (this.unixSocket !== undefined) {
+			// Over the socket go only the server's own addresses; any other is reached as usual.
+			const overSocket = unixSocketFetch(this.unixSocket);
+			const origin = new URL(this.baseUrl).origin;
+			const direct = globalThis.fetch.bind(globalThis);
+			this.fetchImpl = ((input: RequestInfo | URL, init?: RequestInit) =>
+				new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url).origin === origin
+					? overSocket(input, init)
+					: direct(input, init)) as typeof fetch;
+		}
 	}
 
-	/** Create a client targeting a local self-hosted Milliframe HTTP container server. */
+	/**
+	 * Create a client targeting a local self-hosted Milliframe HTTP container server: at `baseUrl` (default
+	 * `http://127.0.0.1:8080`), or over `options.unixSocket`, the socket file `mf-server --unix PATH` listens on.
+	 */
 	static fromLocalServer(
-		baseUrl: string = LOCAL_SERVER_URL,
+		baseUrl?: string,
 		options: Omit<ClientOptions, 'baseUrl' | 'runtime' | 'apiKey'> = {}
-	): MilliframeClient {
-		return new MilliframeClient({
+	): MilliframeClient<'self_hosted'> {
+		return new MilliframeClient<'self_hosted'>({
 			...options,
-			baseUrl,
+			baseUrl: baseUrl ?? (options.unixSocket !== undefined ? UNIX_SOCKET_BASE_URL : LOCAL_SERVER_URL),
 			runtime: 'self_hosted',
 			apiKey: undefined,
 			timeoutMs: options.timeoutMs ?? 60_000,
@@ -308,7 +348,8 @@ export class MilliframeClient {
 					continue;
 				}
 				const reason = cause instanceof Error ? cause.message : String(cause);
-				throw new MilliframeError(`${url} could not be reached: ${reason}`, { cause });
+				const where = this.unixSocket !== undefined && new URL(url).origin === new URL(this.baseUrl).origin ? ` over the Unix socket ${this.unixSocket}` : '';
+				throw new MilliframeError(`${url} could not be reached${where}: ${reason}`, { cause });
 			}
 
 			if (response.ok) {
@@ -317,7 +358,9 @@ export class MilliframeClient {
 
 			const rawText = await response.text();
 			const err = apiErrorFromResponse(response.status, rawText, url, response.headers);
-			if (options.retryable && attempt + 1 < attempts && RETRYABLE_STATUSES.has(response.status)) {
+			// `not_open` is a state of the service, not a blip: asking again in a second changes nothing.
+			const transient = !(err instanceof ServiceUnavailableError && err.code === 'not_open');
+			if (options.retryable && transient && attempt + 1 < attempts && RETRYABLE_STATUSES.has(response.status)) {
 				const retryDelayMs =
 					err instanceof RateLimitError && err.retryAfterSec !== undefined
 						? err.retryAfterSec * 1000
@@ -791,7 +834,7 @@ export class MilliframeClient {
 	 * - `cloud`: uploads local bytes (if needed), submits `POST /v1/analyze` (`BatchJob`),
 	 *   and optionally polls to completion when `wait: true`.
 	 */
-	async analyze(options: AnalyzeOptions): Promise<InferenceEvent | BatchJob> {
+	async analyze(options: AnalyzeOptions): Promise<AnalyzeResult<R>> {
 		const mode = validateMode(options.mode ?? 'enforce');
 		validateOutput(options.output ?? 'both');
 
@@ -813,12 +856,12 @@ export class MilliframeClient {
 							modelVersions: options.modelVersions
 						}).models
 					: undefined;
-			return await this.localAdapter.analyze(bytes, {
+			return (await this.localAdapter.analyze(bytes, {
 				models: modelSpec,
 				modelOptions: options.modelOptions,
 				mode,
 				sessionId: options.sessionId
-			});
+			})) as AnalyzeResult<R>;
 		}
 
 		if (this.runtime === 'self_hosted') {
@@ -862,7 +905,7 @@ export class MilliframeClient {
 				extraHeaders: Object.keys(extraHeaders).length > 0 ? extraHeaders : undefined,
 				retryable: false
 			});
-			return payload as InferenceEvent;
+			return payload as AnalyzeResult<R>;
 		}
 
 		if (mode !== 'enforce' || options.sessionId !== undefined) {
@@ -873,11 +916,11 @@ export class MilliframeClient {
 		}
 		const job = await this.createJob(options);
 		if (options.wait) {
-			return this.waitForJob(job.job_id, {
+			return (await this.waitForJob(job.job_id, {
 				pollIntervalMs: options.pollIntervalMs,
 				timeoutMs: options.waitTimeoutMs
-			});
+			})) as AnalyzeResult<R>;
 		}
-		return job;
+		return job as AnalyzeResult<R>;
 	}
 }

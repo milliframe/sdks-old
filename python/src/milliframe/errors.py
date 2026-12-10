@@ -87,6 +87,11 @@ class RateLimitError(ApiError):
         self.retry_after = retry_after
 
 
+class ServiceUnavailableError(ApiError):
+    """Raised on HTTP 503. ``code == "not_open"``: the hosted API is not open yet (``status()`` says the
+    same), and asking again changes nothing until it opens; any other code is a passing outage."""
+
+
 class LocalRuntimeError(MilliframeError):
     """Raised when local Nano execution fails or optional local runtime tools are unavailable."""
 
@@ -199,4 +204,6 @@ def api_error_from_response(
         return ValidationError(message, **kwargs)
     if status_code == 429:
         return RateLimitError(message, retry_after=_parse_retry_after(headers), **kwargs)
+    if status_code == 503:
+        return ServiceUnavailableError(message, **kwargs)
     return ApiError(message, **kwargs)

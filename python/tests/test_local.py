@@ -92,6 +92,43 @@ class LocalNanoTest(unittest.TestCase):
             bad_client = Client(runtime="local_nano", local_backend=bad_backend)
             with self.assertRaisesRegex(LocalRuntimeError, "SHA-256 mismatch"):
                 bad_client.analyze(b"frame-bytes", model="pii-video")
+            # ...and status() says so before analyze() is ever tried.
+            bad_status = bad_client.status()
+            self.assertFalse(bad_status.open)
+            self.assertIn("expected_sha256", bad_status.message)
+
+    def test_onnx_nano_status_is_ready_only_when_analyze_could_run(self) -> None:
+        """status() said "ready" for a weights file that did not exist, and for weights no runner executes."""
+        extras = {"_importer": lambda _name: object()}
+        with tempfile.TemporaryDirectory() as tmpdir:
+            missing = Path(tmpdir) / "nano-weights.bin"
+            st = OnnxNanoBackend(model_paths={"pii-video": missing}, runner=lambda **_: _fake_local_event(), **extras).status()
+            self.assertFalse(st.open)
+            self.assertEqual(st.status, "unavailable")
+            self.assertIn("does not exist", st.message)
+            self.assertIn(str(missing), st.message)
+            self.assertEqual(st.raw["weight_problems"], [f"pii-video: {missing} does not exist"])
+
+            missing.write_bytes(b"weights")
+            no_runner = OnnxNanoBackend(model_paths={"pii-video": missing}, **extras).status()
+            self.assertFalse(no_runner.open)
+            self.assertIn("no runner is attached", no_runner.message)
+            with self.assertRaisesRegex(LocalRuntimeError, "no model execution runner"):
+                Client(runtime="local_nano", local_backend=OnnxNanoBackend(model_paths={"pii-video": missing}, **extras)).analyze(
+                    b"frame", model="pii-video"
+                )
+
+            ready = OnnxNanoBackend(
+                model_paths={"pii-video": missing},
+                expected_sha256={"pii-video": sha256_bytes(b"weights")},
+                runner=lambda **_: _fake_local_event(),
+                **extras,
+            ).status()
+            self.assertTrue(ready.open)
+            self.assertEqual(ready.raw["configured_models"], ["pii-video"])
+
+            # A runner alone (no weights of the SDK's to check) is ready: analyze() runs it.
+            self.assertTrue(OnnxNanoBackend(runner=lambda **_: _fake_local_event(), **extras).status().open)
 
     def test_subprocess_mf_backend_missing_binary_and_execution(self) -> None:
         missing = SubprocessMfBackend(mf_bin="definitely-missing-milliframe-cli-binary")

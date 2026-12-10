@@ -204,7 +204,22 @@ class OnnxNanoBackend(LocalNanoBackend):
                 missing.append(module_name)
         return missing
 
+    def _weight_problems(self) -> list[str]:
+        """What :meth:`analyze` would refuse in the configured weights: a file that is not there, or
+        whose SHA-256 is not the one given in ``expected_sha256`` (read once a call, when one is given)."""
+        problems: list[str] = []
+        for model_id, weight_path in sorted(self.model_paths.items()):
+            if not weight_path.is_file():
+                problems.append(f"{model_id}: {weight_path} does not exist")
+                continue
+            expected = self.expected_sha256.get(model_id)
+            if expected is not None and sha256_file(weight_path) != expected:
+                problems.append(f"{model_id}: {weight_path} is not the file expected_sha256 names")
+        return problems
+
     def status(self) -> Status:
+        """Ready only when :meth:`analyze` could run: the extras import, every configured weight
+        file exists (and matches ``expected_sha256`` where one is given), and a runner is attached."""
         missing = self._missing_extras()
         if missing:
             msg = (
@@ -224,6 +239,35 @@ class OnnxNanoBackend(LocalNanoBackend):
                 message=msg,
                 delivery_mode="local_nano",
                 raw={"status": "unavailable", "configured_models": [], "delivery_mode": "local_nano"},
+            )
+        problems = self._weight_problems()
+        if problems:
+            return Status(
+                status="unavailable",
+                message="Local Nano weights are not usable: " + "; ".join(problems) + ".",
+                delivery_mode="local_nano",
+                raw={
+                    "status": "unavailable",
+                    "weight_problems": problems,
+                    "configured_models": sorted(self.model_paths),
+                    "delivery_mode": "local_nano",
+                },
+            )
+        if self.runner is None:
+            return Status(
+                status="unavailable",
+                message=(
+                    "Local Nano weights are in place, but no runner is attached to execute them: pass runner=..., "
+                    "use SubprocessMfBackend with the Milliframe CLI, or connect to a self-hosted server via "
+                    "Client.from_local_server(...)."
+                ),
+                delivery_mode="local_nano",
+                raw={
+                    "status": "unavailable",
+                    "runner": None,
+                    "configured_models": sorted(self.model_paths),
+                    "delivery_mode": "local_nano",
+                },
             )
         return Status(
             status="ok",

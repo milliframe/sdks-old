@@ -39,6 +39,9 @@ export type SpanFlag =
 export type JobStatus = 'queued' | 'processing' | 'completed' | 'failed' | 'expired';
 export type ClientRuntime = 'cloud' | 'self_hosted' | 'browser_wasm';
 
+/** What `analyze()` gives back on each runtime: a Cloud batch job, or the finished event of a self-hosted server or a browser pack. */
+export type AnalyzeResult<R extends ClientRuntime> = R extends 'cloud' ? BatchJob : InferenceEvent;
+
 /** Normalized [x1, y1, x2, y2] bounding box with coordinates in [0.0, 1.0]. */
 export type NormalizedBBox = [number, number, number, number];
 
@@ -267,10 +270,10 @@ export interface LocalAnalyzeAdapter {
 	): InferenceEvent | Promise<InferenceEvent>;
 }
 
-export interface ClientOptions {
+export interface ClientOptions<R extends ClientRuntime = ClientRuntime> {
 	apiKey?: string;
 	baseUrl?: string;
-	runtime?: ClientRuntime;
+	runtime?: R;
 	/** How long one request may wait for its answer, in milliseconds [30000]. */
 	timeoutMs?: number;
 	/**
@@ -279,6 +282,12 @@ export interface ClientOptions {
 	 */
 	transferTimeoutMs?: number;
 	fetch?: typeof fetch;
+	/**
+	 * The socket file `mf-server --unix PATH` listens on (Node.js, `runtime: 'self_hosted'` only). A container
+	 * started with `--network=none` and that folder mounted then answers this process with no network at all;
+	 * `baseUrl` only names the `Host` header (default `http://localhost`).
+	 */
+	unixSocket?: string;
 	maxRetries?: number;
 	retryBackoffMs?: number;
 	headers?: Record<string, string>;

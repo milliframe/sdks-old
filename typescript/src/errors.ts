@@ -95,6 +95,17 @@ export class RateLimitError extends ApiError {
 	}
 }
 
+/**
+ * Raised on HTTP 503. `code === 'not_open'`: the hosted API is not open yet (`status()` says the same), and
+ * asking again changes nothing until it opens; any other code is a passing outage.
+ */
+export class ServiceUnavailableError extends ApiError {
+	constructor(message: string, options: ApiErrorOptions = {}) {
+		super(message, options);
+		this.name = 'ServiceUnavailableError';
+	}
+}
+
 /** Raised when local browser WASM or local edge execution fails. */
 export class LocalRuntimeError extends MilliframeError {
 	constructor(message: string, options?: { cause?: unknown }) {
@@ -220,6 +231,8 @@ export function apiErrorFromResponse(
 			return new ConflictError(message, options);
 		case 429:
 			return new RateLimitError(message, { ...options, retryAfterSec: parseRetryAfter(headers) });
+		case 503:
+			return new ServiceUnavailableError(message, options);
 		default:
 			return new ApiError(message, options);
 	}

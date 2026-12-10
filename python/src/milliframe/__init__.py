@@ -21,6 +21,7 @@ from .errors import (
     PaymentRequiredError,
     PermissionDeniedError,
     RateLimitError,
+    ServiceUnavailableError,
     ValidationError,
 )
 from .local import LocalNanoBackend, OnnxNanoBackend, SubprocessMfBackend
@@ -76,6 +77,7 @@ __all__ = [
     "PermissionDeniedError",
     "RateLimitError",
     "ReasonCode",
+    "ServiceUnavailableError",
     "Status",
     "StatusResult",
     "SubprocessMfBackend",
