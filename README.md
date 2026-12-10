@@ -1,6 +1,6 @@
 # Milliframe SDKs
 
-Official `Apache-2.0` Python (`milliframe` on PyPI) and JavaScript/TypeScript (`milliframe` on npm) clients for [Milliframe](https://milliframe.com): compact specialist models for video, audio, image, and document analysis behind one API.
+Official `Apache-2.0` Python (`milliframe` on PyPI) and JavaScript/TypeScript (`milliframe` on npm) clients for [Milliframe](https://milliframe.com?ref=gh_sdks): compact specialist models for video, audio, image, and document analysis behind one API.
 
 Both packages ship with **zero core runtime dependencies** and share one interface across:
 
@@ -16,9 +16,9 @@ typescript/    JavaScript/TypeScript package (`milliframe` on npm, 0.1.0, ESM + 
 ## Python quickstart (`0.1.0`)
 
 ```sh
-pip install milliframe
+pip install "milliframe>=0.1.0"
 # Optional local Nano helpers:
-# pip install "milliframe[local]"
+# pip install "milliframe[local]>=0.1.0"
 ```
 
 ```python
@@ -41,6 +41,7 @@ job = cloud.analyze(
 redacted_path = cloud.download_output(job, destination="redacted.mp4")
 
 # 3. Switch in one line to a self-hosted --network=none container
+# (run from a client container sharing the server's network: --network=container:mf)
 local = Client.from_local_server("http://127.0.0.1:8080")
 event = local.analyze(file="invoice.pdf", model="doc-forensics")
 
@@ -58,6 +59,7 @@ npm install milliframe
 ```
 
 ```ts
+import { readFile } from 'node:fs/promises';
 import { MilliframeClient, status, verifyCustodyDigest, verifyWebhookHeaders } from 'milliframe';
 
 // 1. Check API availability (no key required)
@@ -66,6 +68,7 @@ console.log(state.status, state.open);
 
 // 2. Hosted Cloud batch job
 const cloud = new MilliframeClient({ apiKey: process.env.MILLIFRAME_API_KEY });
+const videoBytes = await readFile('clip.mp4');
 const job = await cloud.analyze({
 	data: new Uint8Array(videoBytes),
 	filename: 'clip.mp4',
@@ -76,7 +79,9 @@ const job = await cloud.analyze({
 const redactedBytes = await cloud.downloadOutput(job);
 
 // 3. Switch in one line to a self-hosted --network=none container
+// (run from a client container sharing the server's network: --network=container:mf)
 const local = MilliframeClient.fromLocalServer('http://127.0.0.1:8080');
+const pdfBytes = await readFile('invoice.pdf');
 const event = await local.analyze({
 	data: new Uint8Array(pdfBytes),
 	filename: 'invoice.pdf',
@@ -97,9 +102,9 @@ For zero-upload client-side execution in browsers, import `milliframe/browser` (
 - **Typed error hierarchy:** Dedicated subclasses (`AuthenticationError`, `PaymentRequiredError`, `PermissionDeniedError`, `NotFoundError`, `ConflictError`, `ValidationError`, `RateLimitError`, `ApiError`, `JobTimeoutError`, `LocalRuntimeError`) all inheriting from `MilliframeError`.
 - **Chain-of-custody & webhook verification:** Pure-stdlib Python and WebCrypto TypeScript helpers validate canonical SHA-256 custody digests (`verify_custody_digest` / `verifyCustodyDigest`) and `X-Milliframe-Signature` HMAC webhooks (`verify_webhook_signature` / `verifyWebhookSignature`).
 
-## Custom training & private fine-tuning
+## Enterprise licensing & custom rules
 
-Need custom classes, domain adaptation, or a bespoke model trained on your own data? We train private, customer-scoped builds under a separate agreement in an isolated environment — your data never enters our shared models and is deleted after delivery. [Contact us](https://milliframe.com/contact?topic=custom_model&ref=github_sdks).
+Need self-hosted `--network=none` enterprise licensing, additional formats, or custom rules for your environment? [Contact us](https://milliframe.com/contact?ref=gh_sdks).
 
 ## Test and verify
 

@@ -1,6 +1,6 @@
 # milliframe
 
-Official `Apache-2.0` Python client for [Milliframe](https://milliframe.com): compact specialist models for video, audio, image, and document analysis behind one API.
+Official `Apache-2.0` Python client for [Milliframe](https://milliframe.com?ref=pypi_milliframe): compact specialist models for video, audio, image, and document analysis behind one API.
 
 - **Zero core runtime dependencies** (Python 3.9+ standard library only).
 - **One interface across runtimes:** Hosted Cloud API (**100% Zero Training on Customer Uploads**), self-hosted `--network=none` containers, and pluggable local `Nano` execution.
@@ -9,13 +9,13 @@ Official `Apache-2.0` Python client for [Milliframe](https://milliframe.com): co
 ## Installation
 
 ```sh
-pip install milliframe
+pip install "milliframe>=0.1.0"
 ```
 
 For optional local `Nano` inference helpers (never required for Cloud or self-hosted servers):
 
 ```sh
-pip install "milliframe[local]"
+pip install "milliframe[local]>=0.1.0"
 ```
 
 ## Quickstart
@@ -53,6 +53,8 @@ You can also control each stage explicitly with `client.upload_file(...)`, `clie
 
 ### Self-hosted `--network=none` container
 
+Start the server container with `--network=none` and connect from a client container sharing its network namespace (`docker run --rm --network=container:mf ...`):
+
 ```python
 from milliframe import Client
 
@@ -61,9 +63,8 @@ event = local.analyze(
     file="invoice.pdf",
     model="doc-forensics",
     mode="enforce",
-    model_options={"doc-forensics": {"max_pages": 50}},
 )
-print(event.ok, event.fused_verdict, event.reason_codes)
+print(event.ok, event.fused_verdict, [c.code for c in event.reason_codes])
 ```
 
 ### Local `Nano` / CLI execution
@@ -72,12 +73,13 @@ print(event.ok, event.fused_verdict, event.reason_codes)
 from milliframe import Client, OnnxNanoBackend, SubprocessMfBackend
 
 # Option A: Delegate to the local Milliframe CLI with verified pack files
+# (Pro packs also require license_path="licence.jwt" or MF_LICENSE_PATH)
 cli_client = Client(
     runtime="local_nano",
-    local_backend=SubprocessMfBackend(packs=["doc-forensics.pack"]),
+    local_backend=SubprocessMfBackend(packs=["doc-forensics-2026.12.0.mfpack"]),
 )
 
-# Option B: Optional in-process Nano seam (requires pip install "milliframe[local]")
+# Option B: Optional in-process Nano seam (requires pip install "milliframe[local]>=0.1.0")
 nano_client = Client(
     runtime="local_nano",
     local_backend=OnnxNanoBackend(model_paths={"pii-video": "nano-weights.bin"}),
@@ -89,7 +91,7 @@ nano_client = Client(
 ```python
 from milliframe import verify_custody_digest, verify_webhook_headers
 
-# Verify canonical SHA-256 custody digest and input/output file hashes offline
+# Continuing from the `event` returned above: verify canonical SHA-256 custody digest offline
 check = verify_custody_digest(event, input_file="invoice.pdf")
 assert check.ok, check.problems
 
@@ -117,8 +119,8 @@ Every exception inherits from `milliframe.MilliframeError`:
 - `JobTimeoutError` (polling timeout in `wait_for_job`)
 - `LocalRuntimeError` (missing local CLI, weights, or optional `milliframe[local]` extras)
 
-## Custom training & private fine-tuning
+## Enterprise licensing & custom rules
 
-Need custom classes or private fine-tuning on your own data? We train isolated, customer-scoped builds under a separate agreement (your data never touches shared models and is deleted after delivery): [contact us](https://milliframe.com/contact?topic=custom_model&ref=pypi_milliframe).
+Need self-hosted `--network=none` enterprise licensing, additional formats, or custom rules for your environment? [Contact us](https://milliframe.com/contact?ref=pypi_milliframe).
 
 Licensed under the Apache License, Version 2.0.

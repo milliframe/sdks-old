@@ -1,6 +1,6 @@
 # milliframe
 
-Official `Apache-2.0` JavaScript and TypeScript client for [Milliframe](https://milliframe.com): compact specialist models for video, audio, image, and document analysis behind one API.
+Official `Apache-2.0` JavaScript and TypeScript client for [Milliframe](https://milliframe.com?ref=npm_milliframe): compact specialist models for video, audio, image, and document analysis behind one API.
 
 - **Zero runtime dependencies** (native `fetch`, `WebAssembly`, `Worker`, and `SubtleCrypto`).
 - **Node 18+ (ESM & CommonJS)** with full TypeScript declarations; in a browser, `status()` and `milliframe/browser` (the Cloud calls carry an API key and are for a server).
@@ -49,18 +49,21 @@ You can also call `createUpload()`, `uploadBytes()`, `createJob()`, `getJob()`, 
 
 ### Self-hosted `--network=none` container
 
+Start the server container with `--network=none` and connect from a client container sharing its network namespace (`docker run --rm --network=container:mf ...`):
+
 ```ts
 import { readFile } from 'node:fs/promises';
 import { MilliframeClient } from 'milliframe';
 
 const local = MilliframeClient.fromLocalServer('http://127.0.0.1:8080');
+const pdfBytes = await readFile('invoice.pdf');
 const event = await local.analyze({
-	data: await readFile('invoice.pdf'),
+	data: pdfBytes,
 	filename: 'invoice.pdf',
 	model: 'doc-forensics',
 	mode: 'enforce'
 });
-console.log(event.ok, event.fused_verdict, event.reason_codes);
+console.log(event.ok, event.fused_verdict, event.reason_codes.map((c) => c.code));
 ```
 
 ### Browser / Edge WebAssembly (zero media upload)
@@ -98,6 +101,7 @@ mounted.dispose();
 ```ts
 import { verifyCustodyDigest, verifyWebhookHeaders } from 'milliframe';
 
+// Continuing from `event` and `pdfBytes` returned above
 const check = await verifyCustodyDigest(event, { inputBytes: pdfBytes });
 if (!check.ok) throw new Error(check.problems.join('; '));
 
@@ -108,8 +112,8 @@ const validWebhook = await verifyWebhookHeaders(rawBody, request.headers, proces
 
 Every error extends `MilliframeError`: `ApiError`, `AuthenticationError` (401), `PaymentRequiredError` (402), `PermissionDeniedError` (403), `NotFoundError` (404), `ConflictError` (409), `ValidationError` (400/422), `RateLimitError` (429), `JobTimeoutError`, and `LocalRuntimeError`.
 
-## Custom training & private fine-tuning
+## Enterprise licensing & custom rules
 
-Need custom classes or private fine-tuning on your own data? We train isolated, customer-scoped builds under a separate agreement (your data never touches shared models and is deleted after delivery): [contact us](https://milliframe.com/contact?topic=custom_model&ref=npm_milliframe).
+Need self-hosted `--network=none` enterprise licensing, additional formats, or custom rules for your environment? [Contact us](https://milliframe.com/contact?ref=npm_milliframe).
 
 Licensed under the Apache License, Version 2.0.
