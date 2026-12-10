@@ -40,9 +40,8 @@ job = cloud.analyze(
 )
 redacted_path = cloud.download_output(job, destination="redacted.mp4")
 
-# 3. Switch in one line to a self-hosted --network=none container
-# (run from a client container sharing the server's network: --network=container:mf)
-local = Client.from_local_server("http://127.0.0.1:8080")
+# 3. Switch in one line to a self-hosted --network=none container (its Unix socket: see below)
+local = Client.from_local_server(unix_socket="mf-sock/mf.sock")
 event = local.analyze(file="invoice.pdf", model="doc-forensics")
 
 # 4. Verify custody digests offline (pure stdlib SHA-256)
@@ -78,9 +77,8 @@ const job = await cloud.analyze({
 });
 const redactedBytes = await cloud.downloadOutput(job);
 
-// 3. Switch in one line to a self-hosted --network=none container
-// (run from a client container sharing the server's network: --network=container:mf)
-const local = MilliframeClient.fromLocalServer('http://127.0.0.1:8080');
+// 3. Switch in one line to a self-hosted --network=none container (its Unix socket: see below)
+const local = MilliframeClient.fromLocalServer(undefined, { unixSocket: 'mf-sock/mf.sock' });
 const pdfBytes = await readFile('invoice.pdf');
 const event = await local.analyze({
 	data: new Uint8Array(pdfBytes),
@@ -95,11 +93,24 @@ console.log(check.ok);
 
 For zero-upload client-side execution in browsers, import `milliframe/browser` (`WasmRuntime`, `OpfsModelCache`, `BrowserRedactorWorker`, `detectBrowserCapabilities`).
 
+## Self-hosted server (`--network=none`)
+
+`mf-server` in the engine image answers on a Unix socket in a folder you mount: the container keeps no network at all, and a process on the host still reaches it. Run it as your own user so that the socket is yours. `MILLIFRAME_IMAGE` is the engine image your Pro trial or licence names; the pack and its licence come with it:
+
+```sh
+mkdir -p mf-sock
+docker run -d --name mf --network=none --user "$(id -u):$(id -g)" \
+  -v "$PWD/packs:/packs:ro" -v "$PWD/mf-sock:/sock" "$MILLIFRAME_IMAGE" \
+  mf-server --pack /packs/doc-forensics-2026.12.0.mfpack --license /packs/licence.jwt --unix /sock/mf.sock
+```
+
+Then `Client.from_local_server(unix_socket="mf-sock/mf.sock")` (Python) or `MilliframeClient.fromLocalServer(undefined, { unixSocket: 'mf-sock/mf.sock' })` (Node.js). With `--listen 127.0.0.1:8080` in place of `--unix`, only a container that joins the server's network reaches it (`docker run --network=container:mf ...`): a `--network=none` container publishes no port.
+
 ## Key capabilities
 
 - **Single or stacked models & CalVer pinning:** Pass `model="pii-video"` (or pin a release with `model="pii-video@2026.12"`) or stack the models your plan has open in one pass with `models=[...]`. Choose `output="media"|"json"|"both"`; on a self-hosted server also `mode="enforce"|"shadow"` (the Cloud API has no shadow mode, and the client says so).
 - **Long transfers and retries:** `timeout` (`timeoutMs`) is how long a request may wait for its answer, never the cap of a whole upload or download. An `idempotency_key` covers one request: with a local file every run uploads anew, so to make a retry safe upload once (`upload_file` / `uploadBytes`) and submit its `source_uri` with the key.
-- **Typed error hierarchy:** Dedicated subclasses (`AuthenticationError`, `PaymentRequiredError`, `PermissionDeniedError`, `NotFoundError`, `ConflictError`, `ValidationError`, `RateLimitError`, `ApiError`, `JobTimeoutError`, `LocalRuntimeError`) all inheriting from `MilliframeError`.
+- **Typed error hierarchy:** Dedicated subclasses (`AuthenticationError`, `PaymentRequiredError`, `PermissionDeniedError`, `NotFoundError`, `ConflictError`, `ValidationError`, `RateLimitError`, `ServiceUnavailableError`, `ApiError`, `JobTimeoutError`, `LocalRuntimeError`) all inheriting from `MilliframeError`. While the hosted API is not open, every call answers `ServiceUnavailableError` with `code` `not_open` at once, as `status()` says.
 - **Chain-of-custody & webhook verification:** Pure-stdlib Python and WebCrypto TypeScript helpers validate canonical SHA-256 custody digests (`verify_custody_digest` / `verifyCustodyDigest`) and `X-Milliframe-Signature` HMAC webhooks (`verify_webhook_signature` / `verifyWebhookSignature`).
 
 ## Enterprise licensing & custom rules

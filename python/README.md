@@ -53,12 +53,19 @@ You can also control each stage explicitly with `client.upload_file(...)`, `clie
 
 ### Self-hosted `--network=none` container
 
-Start the server container with `--network=none` and connect from a client container sharing its network namespace (`docker run --rm --network=container:mf ...`):
+`mf-server` answers on a Unix socket in a mounted folder: the container keeps no network, and your process on the host still reaches it. Start it as your own user so that the socket is yours. `MILLIFRAME_IMAGE` is the engine image your Pro trial or licence names; the pack and its licence come with it:
+
+```sh
+mkdir -p mf-sock
+docker run -d --name mf --network=none --user "$(id -u):$(id -g)" \
+  -v "$PWD/packs:/packs:ro" -v "$PWD/mf-sock:/sock" "$MILLIFRAME_IMAGE" \
+  mf-server --pack /packs/doc-forensics-2026.12.0.mfpack --license /packs/licence.jwt --unix /sock/mf.sock
+```
 
 ```python
 from milliframe import Client
 
-local = Client.from_local_server("http://127.0.0.1:8080")
+local = Client.from_local_server(unix_socket="mf-sock/mf.sock")
 event = local.analyze(
     file="invoice.pdf",
     model="doc-forensics",
@@ -66,6 +73,8 @@ event = local.analyze(
 )
 print(event.ok, event.fused_verdict, [c.code for c in event.reason_codes])
 ```
+
+With `--listen 127.0.0.1:8080` in place of `--unix`, use `Client.from_local_server("http://127.0.0.1:8080")` from a container that joins the server's network (`docker run --rm --network=container:mf ...`): a `--network=none` container publishes no port.
 
 ### Local `Nano` / CLI execution
 
@@ -79,29 +88,34 @@ cli_client = Client(
     local_backend=SubprocessMfBackend(packs=["doc-forensics-2026.12.0.mfpack"]),
 )
 
-# Option B: Optional in-process Nano seam (requires pip install "milliframe[local]>=0.1.0")
+# Option B: Optional in-process Nano seam (requires pip install "milliframe[local]>=0.1.0"):
+# your runner executes the weights; status() is ready once every file exists and a runner is attached
+def my_runner(**request):
+    raise NotImplementedError("run the Nano weights in request['model_paths'] on request['data'] or request['file_path']")
+
 nano_client = Client(
     runtime="local_nano",
-    local_backend=OnnxNanoBackend(model_paths={"pii-video": "nano-weights.bin"}),
+    local_backend=OnnxNanoBackend(model_paths={"pii-video": "nano-weights.bin"}, runner=my_runner),
 )
+print(nano_client.status().message)
 ```
 
 ### Offline custody digest & webhook verification
 
 ```python
+import os
+
 from milliframe import verify_custody_digest, verify_webhook_headers
 
-# Continuing from the `event` returned above: verify canonical SHA-256 custody digest offline
+# Continuing from the self-hosted `event` above: verify its canonical SHA-256 custody digest offline
 check = verify_custody_digest(event, input_file="invoice.pdf")
 assert check.ok, check.problems
 
-# Verify X-Milliframe-Signature + X-Milliframe-Timestamp on incoming webhooks
-is_valid = verify_webhook_headers(
-    raw_request_body,
-    request_headers,
-    secret="YOUR_WEBHOOK_SECRET",
-    tolerance_sec=300,
-)
+
+# In your webhook handler: the body bytes exactly as received, and the request's headers
+# (X-Milliframe-Signature + X-Milliframe-Timestamp are checked, with a 5-minute window)
+def is_from_milliframe(raw_body: bytes, headers: dict) -> bool:
+    return verify_webhook_headers(raw_body, headers, secret=os.environ["MILLIFRAME_WEBHOOK_SECRET"], tolerance_sec=300)
 ```
 
 ## Error handling
@@ -115,6 +129,7 @@ Every exception inherits from `milliframe.MilliframeError`:
 - `ConflictError` (HTTP `409`)
 - `ValidationError` (HTTP `400` / `422` and invalid arguments)
 - `RateLimitError` (HTTP `429`; `.retry_after` when the server names a wait)
+- `ServiceUnavailableError` (HTTP `503`; `.code == "not_open"` while the hosted API is not open, raised at once and never retried)
 - `ApiError` (all HTTP errors including `5xx`, with `.status_code`, `.code`, `.reasons`, `.body`)
 - `JobTimeoutError` (polling timeout in `wait_for_job`)
 - `LocalRuntimeError` (missing local CLI, weights, or optional `milliframe[local]` extras)

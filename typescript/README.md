@@ -49,13 +49,20 @@ You can also call `createUpload()`, `uploadBytes()`, `createJob()`, `getJob()`, 
 
 ### Self-hosted `--network=none` container
 
-Start the server container with `--network=none` and connect from a client container sharing its network namespace (`docker run --rm --network=container:mf ...`):
+`mf-server` answers on a Unix socket in a mounted folder: the container keeps no network, and your Node.js process on the host still reaches it. Start it as your own user so that the socket is yours. `MILLIFRAME_IMAGE` is the engine image your Pro trial or licence names; the pack and its licence come with it:
+
+```sh
+mkdir -p mf-sock
+docker run -d --name mf --network=none --user "$(id -u):$(id -g)" \
+  -v "$PWD/packs:/packs:ro" -v "$PWD/mf-sock:/sock" "$MILLIFRAME_IMAGE" \
+  mf-server --pack /packs/doc-forensics-2026.12.0.mfpack --license /packs/licence.jwt --unix /sock/mf.sock
+```
 
 ```ts
 import { readFile } from 'node:fs/promises';
 import { MilliframeClient } from 'milliframe';
 
-const local = MilliframeClient.fromLocalServer('http://127.0.0.1:8080');
+const local = MilliframeClient.fromLocalServer(undefined, { unixSocket: 'mf-sock/mf.sock' });
 const pdfBytes = await readFile('invoice.pdf');
 const event = await local.analyze({
 	data: pdfBytes,
@@ -66,32 +73,39 @@ const event = await local.analyze({
 console.log(event.ok, event.fused_verdict, event.reason_codes.map((c) => c.code));
 ```
 
+With `--listen 127.0.0.1:8080` in place of `--unix`, use `MilliframeClient.fromLocalServer('http://127.0.0.1:8080')` from a container that joins the server's network (`docker run --rm --network=container:mf ...`): a `--network=none` container publishes no port.
+
 ### Browser / Edge WebAssembly (zero media upload)
+
+A browser pack comes with what this block takes: the pack's address and SHA-256, the engine's WebAssembly build (its JavaScript bindings and `.wasm` bytes), and a licence token for your site's domain.
 
 ```ts
 import { MilliframeClient } from 'milliframe';
-import { OpfsModelCache, WasmRuntime, detectBrowserCapabilities } from 'milliframe/browser';
+import { OpfsModelCache, WasmRuntime, detectBrowserCapabilities, type WasmCoreBindings } from 'milliframe/browser';
 
-// Probe WebGPU (fp16), WebAssembly SIMD, WebCodecs, and OPFS support
-const caps = await detectBrowserCapabilities();
+export async function checkPdfInBrowser(
+	file: File,
+	pack: { url: string; sha256: string },
+	engine: { bindings: WasmCoreBindings; wasmBytes: Uint8Array },
+	license: string
+) {
+	// Probe WebGPU (fp16), WebAssembly SIMD, WebCodecs, and OPFS support
+	console.log(await detectBrowserCapabilities());
 
-// Cache and SHA-256 verify packs locally in OPFS
-const cache = new OpfsModelCache();
-const { bytes: packBytes } = await cache.fetchAndCache(
-	'doc-forensics-2026.12.0.pack',
-	'https://cdn.example.com/doc-forensics.pack',
-	'sha256:...'
-);
+	// Fetch the pack once, verify its SHA-256, and keep it in OPFS
+	const { bytes: packBytes } = await new OpfsModelCache().fetchAndCache('doc-forensics-2026.12.0.mfpack', pack.url, pack.sha256);
 
-// Mount verified pack in the client-side WebAssembly runtime
-const wasm = await WasmRuntime.init(wasmBindings, { wasmBytes });
-const mounted = wasm.mount(packBytes);
-
-// Reuse the same MilliframeClient call signature locally
-const browserClient = new MilliframeClient({ runtime: 'browser_wasm', localAdapter: mounted });
-const event = await browserClient.analyze({ data: pdfBytes, model: 'doc-forensics' });
-
-mounted.dispose();
+	// Mount the verified pack in the client-side WebAssembly runtime
+	const wasm = await WasmRuntime.init(engine.bindings, { wasmBytes: engine.wasmBytes });
+	const mounted = wasm.mount(packBytes, { license });
+	try {
+		// The same MilliframeClient call signature, run locally: the file never leaves the page
+		const browserClient = new MilliframeClient({ runtime: 'browser_wasm', localAdapter: mounted });
+		return await browserClient.analyze({ data: new Uint8Array(await file.arrayBuffer()), filename: file.name, model: 'doc-forensics' });
+	} finally {
+		mounted.dispose();
+	}
+}
 ```
 
 `milliframe/browser` also exports `BrowserRedactorWorker` and `attachRedactorWorkerHost` for typed zero-copy Web Worker RPC ready to host optional caller-supplied browser inference providers without bundling heavy ML runtimes into core `milliframe`.
@@ -101,16 +115,20 @@ mounted.dispose();
 ```ts
 import { verifyCustodyDigest, verifyWebhookHeaders } from 'milliframe';
 
-// Continuing from `event` and `pdfBytes` returned above
+// Continuing from the self-hosted `event` and `pdfBytes` above
 const check = await verifyCustodyDigest(event, { inputBytes: pdfBytes });
 if (!check.ok) throw new Error(check.problems.join('; '));
 
-const validWebhook = await verifyWebhookHeaders(rawBody, request.headers, process.env.WEBHOOK_SECRET!);
+// In your webhook handler: the body bytes exactly as received, and the request's headers
+// (X-Milliframe-Signature + X-Milliframe-Timestamp are checked, with a 5-minute window)
+export async function isFromMilliframe(rawBody: Uint8Array, headers: Headers): Promise<boolean> {
+	return verifyWebhookHeaders(rawBody, headers, process.env.MILLIFRAME_WEBHOOK_SECRET ?? '');
+}
 ```
 
 ## Error handling
 
-Every error extends `MilliframeError`: `ApiError`, `AuthenticationError` (401), `PaymentRequiredError` (402), `PermissionDeniedError` (403), `NotFoundError` (404), `ConflictError` (409), `ValidationError` (400/422), `RateLimitError` (429), `JobTimeoutError`, and `LocalRuntimeError`.
+Every error extends `MilliframeError`: `ApiError`, `AuthenticationError` (401), `PaymentRequiredError` (402), `PermissionDeniedError` (403), `NotFoundError` (404), `ConflictError` (409), `ValidationError` (400/422), `RateLimitError` (429), `ServiceUnavailableError` (503; `code` `not_open` while the hosted API is not open, thrown at once and never retried), `JobTimeoutError`, and `LocalRuntimeError`.
 
 ## Enterprise licensing & custom rules
 
