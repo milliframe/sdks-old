@@ -4,15 +4,97 @@ from __future__ import annotations
 
 import importlib
 import json
+import re
 import shutil
 import subprocess
 import tempfile
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
-from .errors import LocalRuntimeError
+from .errors import LocalRuntimeError, ValidationError
 from .types import InferenceEvent, Status
 from .verification import sha256_file
+
+#: What stands in an error for the line the CLI was given on standard input, should it repeat it: the line holds the
+#: options, doc-redact's terms among them.
+_LINE_SENT = "<the line sent on standard input>"
+
+#: The largest integer the CLI reads, either way. It refuses a larger one and quotes its digits in the refusal.
+_LARGEST_INT = (1 << 63) - 1
+
+#: How a CLI from before ``--files-from -`` refuses it: it looks for a file named ``-``.
+_DASH_AS_FILE = re.compile(r"^(?:mf: )?-: ", re.M)
+
+
+def _beyond_the_cli(value: Any) -> bool:
+    """Whether options hold an integer the CLI cannot read (beyond ``_LARGEST_INT`` either way)."""
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        return abs(value) > _LARGEST_INT
+    if isinstance(value, Mapping):
+        return any(_beyond_the_cli(item) for item in value.values())
+    if isinstance(value, (list, tuple)):
+        return any(_beyond_the_cli(item) for item in value)
+    return False
+
+
+def _unsendable(model_options: Mapping[str, Any], models: Sequence[str]) -> str | None:
+    """Why the CLI would refuse these options and name what they hold in the refusal, said without naming it; or None.
+
+    The CLI names an options key that is no pack the call runs, and quotes an integer too large for it. Either could be
+    a term put in the wrong place.
+    """
+    if models and any(key not in {model.partition("@")[0] for model in models} for key in model_options):
+        return (
+            f"model_options has a key that is no pack this call runs ({', '.join(models)}): each key of model_options "
+            "is a pack ID from models."
+        )
+    if _beyond_the_cli(model_options):
+        return "model_options holds an integer beyond 2^63 - 1 either way, which the local CLI does not read: send it as text."
+    return None
+
+
+def _files_from_line(path: Path, model_options: Mapping[str, Any] | None) -> bytes:
+    """The one line of ``mf analyze --files-from -``: a JSON object naming the file, and its options where there are any.
+
+    The CLI reads a line that opens with a brace as such an object, the options in place of ``--model-options``, so they
+    never stand on its command line, which every user of the machine can read (``ps``). The name goes in the object
+    even without options: as a bare line, a name with white space at either end, a line break inside or a brace in
+    front would reach the CLI as another name. The line is ASCII, every other character escaped as JSON allows, so no
+    locale changes it on the way.
+    """
+    name = str(path)
+    try:
+        name.encode("utf-8")
+    except UnicodeEncodeError:
+        raise LocalRuntimeError(
+            "The local CLI is told the file's name as UTF-8 text, and this file's name is not: pass the file's bytes."
+        ) from None
+    try:
+        asked: dict[str, Any] = {"file": name}
+        if model_options:
+            asked["model_options"] = dict(model_options)
+        text = json.dumps(asked, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False)
+    except (TypeError, ValueError, RecursionError) as err:
+        raise ValidationError(f"model_options must be JSON to reach the local CLI: {err}.", code="invalid_request") from None
+    return (text + "\n").encode("ascii")
+
+
+def _unrepeated(said: str, line: bytes) -> tuple[str, bool]:
+    """The CLI's words with the line it was sent left out, as written or as quoted, and whether it was there.
+
+    A CLI from before options could go on standard input takes the whole line for a file's name and names it when it
+    refuses. The CLI today never repeats the line. It names no value of the options either, but for the two that
+    :func:`_unsendable` refuses before it starts.
+    """
+    text = line.decode("ascii").rstrip("\n")
+    repeated = False
+    for form in (text, json.dumps(text)[1:-1]):
+        if form in said:
+            repeated = True
+            said = said.replace(form, _LINE_SENT)
+    return said, repeated
 
 
 class LocalNanoBackend:
@@ -66,7 +148,12 @@ class LocalNanoBackend:
 
 
 class SubprocessMfBackend(LocalNanoBackend):
-    """Local backend delegating offline analysis to the ``mf`` CLI binary."""
+    """Local backend delegating offline analysis to the ``mf`` CLI binary.
+
+    The file and its ``model_options`` reach the CLI on its standard input (``mf analyze --files-from -``), never on its
+    command line: other users of the machine can read a command line, and doc-redact's options name what a document is
+    redacted of.
+    """
 
     def __init__(
         self,
@@ -186,6 +273,9 @@ class SubprocessMfBackend(LocalNanoBackend):
             raise LocalRuntimeError(
                 "SubprocessMfBackend requires at least one verified pack path via packs=[...]."
             )
+        problem = _unsendable(model_options, models) if model_options else None
+        if problem is not None:
+            raise ValidationError(problem, code="invalid_request")
 
         temp_file: Path | None = None
         try:
@@ -198,6 +288,7 @@ class SubprocessMfBackend(LocalNanoBackend):
                 target_path = temp_file
             else:
                 raise LocalRuntimeError("Either a local file path or raw bytes must be provided.")
+            line = _files_from_line(target_path, model_options)
 
             cmd: list[str] = [binary, "analyze"]
             for pack in self.packs:
@@ -208,18 +299,16 @@ class SubprocessMfBackend(LocalNanoBackend):
                 cmd.extend(["--models", ",".join(models)])
             if mode:
                 cmd.extend(["--mode", mode])
-            if model_options:
-                cmd.extend(["--model-options", json.dumps(model_options, sort_keys=True, separators=(",", ":"))])
             if output_dir is not None:
                 cmd.extend(["--out-dir", str(output_dir), "--output", output])
-            cmd.append(str(target_path))
+            cmd.extend(["--files-from", "-"])
 
             timed_out = False
             try:
                 completed = subprocess.run(
                     cmd,
+                    input=line,
                     capture_output=True,
-                    text=True,
                     timeout=self.timeout,
                     check=False,
                 )
@@ -228,17 +317,28 @@ class SubprocessMfBackend(LocalNanoBackend):
             except subprocess.TimeoutExpired:
                 timed_out = True
             if timed_out:
-                # Raised outside the handler, so the error neither chains nor keeps the expired command line, which holds
-                # the options, doc-redact's terms among them.
+                # Raised outside the handler, so the error neither chains nor keeps anything of the call.
                 raise LocalRuntimeError(f"Local CLI timed out after {self.timeout}s.")
 
             if completed.returncode != 0:
-                stderr = completed.stderr.strip() or f"exit status {completed.returncode}"
+                said, repeated = _unrepeated(completed.stderr.decode("utf-8", "replace"), line)
+                stderr = said.strip() or f"exit status {completed.returncode}"
+                if repeated:
+                    stderr += (
+                        " (that line named the file and held its options: a CLI that takes it for a file's name reads no "
+                        "options on standard input. Update the Milliframe CLI.)"
+                    )
+                elif _DASH_AS_FILE.search(said):
+                    stderr += " (a CLI that looks for a file named - reads no files on standard input. Update the Milliframe CLI.)"
                 raise LocalRuntimeError(f"Local CLI refused analysis: {stderr}")
 
-            lines = [line.strip() for line in completed.stdout.splitlines() if line.strip()]
+            # Read as bytes: the CLI writes UTF-8, whatever the locale says.
+            lines = [printed.strip() for printed in completed.stdout.splitlines() if printed.strip()]
             if not lines:
-                raise LocalRuntimeError("Local CLI exited cleanly but emitted no JSON event.")
+                raise LocalRuntimeError(
+                    "Local CLI exited cleanly but emitted no JSON event. It reads its file on standard input, so whatever "
+                    "runs it must pass that on (docker run -i, for one)."
+                )
             try:
                 payload = json.loads(lines[0])
             except ValueError as err:

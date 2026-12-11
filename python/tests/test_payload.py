@@ -438,7 +438,10 @@ class RequestHeldTest(unittest.TestCase):
 @unittest.skipIf(os.name != "posix", "the stand-in CLI is a script with a shebang")
 class PayloadFromTheCliTest(unittest.TestCase):
     def _cli(self, writes: bool) -> Path:
-        """A stand-in ``mf``: prints the engine's event and, given --out-dir, writes the PDF there as the CLI names it."""
+        """A stand-in ``mf``: prints the engine's event and, given --out-dir, writes the PDF there as the CLI names it
+        (the file's whole name, each character outside letters, digits and ``-._`` made ``_``, then ``.redacted.pdf``).
+        It reads the file as the CLI does: on standard input under ``--files-from -``, as one line that opens with a
+        brace, or else from its last argument. It writes down how it was asked in ``asked.json``."""
         folder = Path(tempfile.mkdtemp(prefix="mfc"))
         self.addCleanup(shutil.rmtree, folder, True)
         _, parts = _split("doc-redact")
@@ -447,12 +450,18 @@ class PayloadFromTheCliTest(unittest.TestCase):
         script = folder / "mf"
         script.write_text(
             f"#!{sys.executable}\n"
-            "import sys, shutil, pathlib\n"
-            f"here = pathlib.Path({str(folder)!r})\n"
+            "import json, pathlib, shutil, sys\n"
+            f"here, writes = pathlib.Path({str(folder)!r}), {writes!r}\n"
             "args = sys.argv[1:]\n"
-            "if '--out-dir' in args and " + ("True" if writes else "False") + ":\n"
+            "on_stdin = '--files-from' in args and args[args.index('--files-from') + 1] == '-'\n"
+            "line = sys.stdin.readline().strip() if on_stdin else args[-1]\n"
+            "asked = json.loads(line) if line.startswith('{') else {'file': line}\n"
+            "(here / 'asked.json').write_text(json.dumps({'on_stdin': on_stdin, **asked}))\n"
+            "if '--out-dir' in args and writes:\n"
             "    out = pathlib.Path(args[args.index('--out-dir') + 1])\n"
-            "    shutil.copy(here / 'redacted.pdf', out / (pathlib.Path(args[-1]).stem + '.redacted.pdf'))\n"
+            "    name = pathlib.Path(asked['file']).name\n"
+            "    name = ''.join(c if c.isascii() and (c.isalnum() or c in '-._') else '_' for c in name)\n"
+            "    shutil.copy(here / 'redacted.pdf', out / (name + '.redacted.pdf'))\n"
             "sys.stdout.write((here / 'event.json').read_text())\n",
             encoding="utf-8",
         )
@@ -463,12 +472,16 @@ class PayloadFromTheCliTest(unittest.TestCase):
         return script
 
     def test_the_cli_hands_back_the_pdf_it_wrote(self) -> None:
-        client = Client(runtime="local_nano", local_backend=SubprocessMfBackend(packs=["doc-redact.mfpack"], mf_bin=str(self._cli(True))))
+        cli = self._cli(True)
+        client = Client(runtime="local_nano", local_backend=SubprocessMfBackend(packs=["doc-redact.mfpack"], mf_bin=str(cli)))
         result = client.analyze(self.source, model="doc-redact", payload=True)
         payload = result.payload
         assert payload is not None
-        self.assertEqual((payload.name, payload.filename, payload.content_type), ("redacted_pdf", "invoice.redacted.pdf", "application/pdf"))
+        self.assertEqual((payload.name, payload.filename, payload.content_type), ("redacted_pdf", "invoice.pdf.redacted.pdf", "application/pdf"))
         self.assertEqual(payload.sha256, sha256_bytes(payload.data))
+        # The CLI was told the file on its standard input, as an object even with no options.
+        asked = json.loads((cli.parent / "asked.json").read_text(encoding="utf-8"))
+        self.assertEqual(asked, {"on_stdin": True, "file": str(self.source)})
 
     def test_a_cli_that_writes_nothing_is_refused(self) -> None:
         client = Client(runtime="local_nano", local_backend=SubprocessMfBackend(packs=["doc-redact.mfpack"], mf_bin=str(self._cli(False))))
