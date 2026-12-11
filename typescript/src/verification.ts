@@ -1,6 +1,15 @@
 /** Offline chain-of-custody SHA-256 and webhook HMAC-SHA256 verification using WebCrypto. */
 
-import { carryNumberLiterals, isFloatLiteral, numberLiterals, parseJson, pythonFloatRepr, readLosslessly } from './json.js';
+import {
+	asFloats,
+	asLossless,
+	carryNumberLiterals,
+	isFloatLiteral,
+	numberLiterals,
+	parseJson,
+	pythonFloatRepr,
+	readLosslessly
+} from './json.js';
 import type {
 	AnalysisMode,
 	BatchJob,
@@ -26,8 +35,19 @@ const KEY_ID_RE = /^[a-z0-9][a-z0-9_-]{6,62}[a-z0-9]$/;
 const SIGNATURE_B64_RE = /^[A-Za-z0-9+/]{86}==$/;
 const UTC_SECONDS_RE = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$/;
 const RESERVED_KEY_PREFIXES = ['lic-key-', 'rcpt-key-', 'mfpack-key-'];
+/** What a document read by `JSON.parse` may have lost, said beside a digest that does not match. */
+const LOST_LITERALS =
+	'{what} was read without its number literals: JSON.parse reads 1.0 as 1 (a box such as [0.0, 0.85, 1.0, 1.0] included) and rounds a whole number past 2^53. Read it with parseJson() or pass its text.';
+/** The mode a job runs in: its receipt binds its request in this mode. */
+const JOB_MODE: AnalysisMode = 'enforce';
+/** The pack whose options a custody record binds in a form of their own (`boundOptions`). */
+const DOC_REDACT = 'doc-redact';
 
 const textEncoder = new TextEncoder();
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
 
 /** Copy or slice bytes into a standalone `ArrayBuffer` (safe across strict BufferSource checks). */
 export function toArrayBuffer(data: Uint8Array | ArrayBuffer): ArrayBuffer {
@@ -76,7 +96,7 @@ function formatNumber(value: number, literal: string | undefined, allowFloats: b
 	return Number.isSafeInteger(value) ? String(value) : BigInt(value).toString();
 }
 
-function formatCanonical(value: unknown, depth: number, allowFloats: boolean, literal?: string): string {
+function formatCanonical(value: unknown, depth: number, allowFloats: boolean, literal?: string, compact = false): string {
 	if (value === null) return 'null';
 	if (typeof value === 'boolean') return value ? 'true' : 'false';
 	if (typeof value === 'string') return JSON.stringify(value);
@@ -84,25 +104,22 @@ function formatCanonical(value: unknown, depth: number, allowFloats: boolean, li
 	if (Array.isArray(value)) {
 		if (value.length === 0) return '[]';
 		const literals = numberLiterals(value);
+		const items = value.map((item, index) => formatCanonical(item, depth + 1, allowFloats, literals?.get(String(index)), compact));
+		if (compact) return `[${items.join(',')}]`;
 		const childIndent = '  '.repeat(depth + 1);
 		const closeIndent = '  '.repeat(depth);
-		const items = value.map(
-			(item, index) => `${childIndent}${formatCanonical(item, depth + 1, allowFloats, literals?.get(String(index)))}`
-		);
-		return `[\n${items.join(',\n')}\n${closeIndent}]`;
+		return `[\n${items.map((item) => `${childIndent}${item}`).join(',\n')}\n${closeIndent}]`;
 	}
 	if (typeof value === 'object') {
 		const record = value as Record<string, unknown>;
 		const literals = numberLiterals(record);
 		const keys = Object.keys(record).sort(compareCodePoints);
 		if (keys.length === 0) return '{}';
+		const members = keys.map((key) => [JSON.stringify(key), formatCanonical(record[key], depth + 1, allowFloats, literals?.get(key), compact)]);
+		if (compact) return `{${members.map(([key, member]) => `${key}:${member}`).join(',')}}`;
 		const childIndent = '  '.repeat(depth + 1);
 		const closeIndent = '  '.repeat(depth);
-		const entries = keys.map(
-			(key) =>
-				`${childIndent}${JSON.stringify(key)}: ${formatCanonical(record[key], depth + 1, allowFloats, literals?.get(key))}`
-		);
-		return `{\n${entries.join(',\n')}\n${closeIndent}}`;
+		return `{\n${members.map(([key, member]) => `${childIndent}${key}: ${member}`).join(',\n')}\n${closeIndent}}`;
 	}
 	throw new TypeError(`Unsupported value type for canonical JSON: ${typeof value}`);
 }
@@ -193,25 +210,133 @@ export async function sha256Bytes(data: Uint8Array | ArrayBuffer): Promise<strin
 	return `sha256:${bytesToHex(new Uint8Array(digest))}`;
 }
 
-/** Compute `params_sha256` over normalized request parameters. */
-export async function computeParamsSha256(params: {
+/** A request as `computeParamsSha256` takes it. */
+export interface ParamsRequest {
 	models: string[];
 	modelOptions?: Record<string, Record<string, unknown>>;
 	output?: OutputMode;
 	mode?: AnalysisMode;
-}): Promise<string> {
-	const normalizedOptions: Record<string, Record<string, unknown>> = {};
-	const optsIn = params.modelOptions ?? {};
-	for (const modelId of params.models) {
-		normalizedOptions[modelId] = { ...(optsIn[modelId] ?? {}) };
+}
+
+function boundRegion(region: unknown): unknown {
+	if (!isRecord(region) || !Array.isArray(region.bbox_pt)) return region;
+	const bound: Record<string, unknown> = { ...region };
+	carryNumberLiterals(region, bound, Object.keys(region));
+	bound.bbox_pt = asFloats(region.bbox_pt);
+	return bound;
+}
+
+/**
+ * One pack's options as a custody record binds them, by the engine's own rule. Every pack's options are bound as they
+ * came, except doc-redact's: the terms it is asked to cut out (`deny_terms`) by their number alone, `{"count": n}`, so
+ * a receipt proves how many terms were asked for and nothing of what they were; and every side of a box
+ * (`regions[].bbox_pt`) as a number with a fraction, `132` as `132.0`, so a request has one digest whichever way its
+ * host wrote a whole number (JavaScript writes `132.0` as `132`). Binding what is bound changes nothing, so a request
+ * that lists its terms and a job that states their number bind alike. A number's spelling is kept where `parseJson`
+ * read it.
+ */
+function boundOptions(modelId: string, options: Record<string, unknown>): Record<string, unknown> {
+	if (modelId !== DOC_REDACT) return options;
+	const terms = options.deny_terms;
+	const regions = options.regions;
+	const bound: Record<string, unknown> = { ...options };
+	carryNumberLiterals(
+		options,
+		bound,
+		Object.keys(options).filter((member) => member !== 'deny_terms' || !Array.isArray(terms))
+	);
+	if (Array.isArray(terms)) bound.deny_terms = asLossless({ count: terms.length });
+	if (Array.isArray(regions)) {
+		const boundRegions = regions.map(boundRegion);
+		carryNumberLiterals(regions, boundRegions, regions.map((_, index) => String(index)));
+		bound.regions = boundRegions;
 	}
-	const payload = {
-		models: [...params.models],
-		model_options: normalizedOptions,
+	return bound;
+}
+
+/**
+ * A pack's options as the engine reads them. Options read by `parseJson` are taken as they are, every number with its own
+ * spelling. Options a caller built are what `JSON.stringify` sends of them, read again: `2 ** 60` as its digits
+ * `1152921504606847000`, `1e21` as a float, `NaN` as `null`, a `Date` as its text, an `undefined` member left out.
+ */
+function asRead(stated: unknown): unknown {
+	if (!isRecord(stated) || readLosslessly(stated)) return stated;
+	const text = JSON.stringify(stated);
+	return text === undefined ? undefined : parseJson(text);
+}
+
+/**
+ * `modelOptions` as this SDK sends them, and so as the engine reads them: each pack's options as `computeParamsSha256`
+ * reads them (`asRead`), any other member as `JSON.stringify` sends it, one written as `undefined` left out. Written by
+ * `wireJson`, a float read by `parseJson` keeps its fraction on the wire, so the request sent and the request hashed
+ * are one request. Throws `TypeError` for what has no JSON form (a BigInt, a cycle).
+ */
+export function wireOptions(modelOptions: Record<string, unknown>): Record<string, unknown> {
+	const sent: Record<string, unknown> = {};
+	for (const name of Object.keys(modelOptions)) {
+		const stated = asRead(modelOptions[name]);
+		const text = isRecord(stated) || stated === undefined ? undefined : JSON.stringify(stated);
+		const value = isRecord(stated) ? stated : text === undefined ? undefined : parseJson(text);
+		if (value !== undefined) Object.defineProperty(sent, name, { value, writable: true, enumerable: true, configurable: true });
+	}
+	return sent;
+}
+
+/** One line of JSON (sorted keys, no spaces) with every number as `canonicalJson` writes it: the options header. */
+export function wireJson(value: unknown): string {
+	return formatCanonical(value, 0, true, undefined, true);
+}
+
+/** The request a custody record binds (`params_sha256`), with each pack's options bound as the engine binds them. */
+function boundParams(params: ParamsRequest): Record<string, unknown> {
+	const given: Record<string, unknown> = isRecord(params.modelOptions) ? params.modelOptions : {};
+	const options: Record<string, unknown> = {};
+	for (const modelId of params.models.map(String)) {
+		const stated = asRead(Object.prototype.hasOwnProperty.call(given, modelId) ? given[modelId] : undefined);
+		// As JSON.parse defines it: a member named __proto__ is a member, never the object's prototype.
+		Object.defineProperty(options, modelId, {
+			value: isRecord(stated) ? boundOptions(modelId, stated) : {},
+			writable: true,
+			enumerable: true,
+			configurable: true
+		});
+	}
+	return {
+		models: params.models.map(String),
+		model_options: options,
 		output: params.output ?? 'both',
 		mode: params.mode ?? 'enforce'
 	};
-	return sha256Bytes(textEncoder.encode(canonicalJson(payload, { allowFloats: true })));
+}
+
+/**
+ * Compute `params_sha256`: the SHA-256 of the request a custody record binds. The request is
+ * `{models, model_options, output, mode}` in canonical JSON: the packs in the order they ran, one options object for each
+ * of them and for no other (an empty one for a pack given none), the output asked for and the mode. Each pack's options
+ * are bound as the engine binds them. For doc-redact that means its terms by their number alone and the sides of its
+ * boxes as numbers with a fraction. Pass the options as you sent them, terms listed, or as a job states them, terms
+ * counted: both give the digest the engine signed. A self-hosted server binds `output: 'json'` for its JSON answer and
+ * `'both'` for an answer in parts. A job binds its own `output` in mode `enforce`. Options read by `parseJson` keep
+ * their floats (`1.0`); ones read by `JSON.parse` have lost them.
+ */
+export async function computeParamsSha256(params: ParamsRequest): Promise<string> {
+	return sha256Bytes(textEncoder.encode(canonicalJson(boundParams(params), { allowFloats: true })));
+}
+
+/**
+ * The request a job states and its receipt binds: its packs, their options, the output asked for. `null` for any other
+ * document. A job is told apart as the engine tells it: a `job_id` and a `status`, no `session_id`.
+ */
+function jobRequest(document: unknown): ParamsRequest | null {
+	if (!isRecord(document) || !('job_id' in document) || !('status' in document) || 'session_id' in document || 'digest_sha256' in document) {
+		return null;
+	}
+	return {
+		models: Array.isArray(document.models) ? document.models.filter((model): model is string => typeof model === 'string') : [],
+		modelOptions: isRecord(document.model_options) ? (document.model_options as Record<string, Record<string, unknown>>) : undefined,
+		output: typeof document.output === 'string' ? (document.output as OutputMode) : 'both',
+		mode: JOB_MODE
+	};
 }
 
 /** Compute `digest_sha256` from a custody receipt's six bound members. */
@@ -277,12 +402,13 @@ function extractReceipt(receiptOrDoc: unknown): Record<string, unknown> | null {
  * Verify a custody receipt's canonical SHA-256 digest, cross-member bindings, signer metadata structure, and optional
  * input/output/pack bytes offline. The document is a receipt, an `InferenceEvent` or a `BatchJob`, as an object or as
  * its JSON text or bytes. An event's deterministic result is held to `outputs_sha256.result` too (`checkedFiles.result`):
- * the event's own, or `options.event` beside a receipt or a job.
+ * the event's own, or `options.event` beside a receipt or a job. A job's own request (its models, model_options and
+ * output, in mode `enforce`) is held to `params_sha256` as well (`checkedFiles.request`): a receipt of another request
+ * is refused, whether the job states doc-redact's terms or their number.
  *
- * Hold an event as this SDK read it (every client call, `parseJson`) or as its text. An event read by `JSON.parse` has
- * lost which of its numbers were floats written without a fraction (`1.0`), and its result digest cannot be taken
- * again from it: where it holds such a number and the digest does not match, the result is listed in `unchecked`,
- * never reported as matched.
+ * Hold a document as this SDK read it (every client call, `parseJson`) or as its text. One read by `JSON.parse` has lost
+ * which of its numbers were floats written without a fraction (`1.0`): a digest that then does not match is refused,
+ * never passed, and the problem says why.
  */
 export async function verifyCustodyDigest(
 	receiptOrDoc: CustodyDocument | string | Uint8Array | ArrayBuffer,
@@ -299,8 +425,7 @@ export async function verifyCustodyDigest(
 			computedDigest: null,
 			expectedDigest: null,
 			problems: [`The document is not JSON: ${cause instanceof Error ? cause.message : String(cause)}`],
-			checkedFiles: {},
-			unchecked: []
+			checkedFiles: {}
 		};
 	}
 	const receipt = extractReceipt(document);
@@ -310,14 +435,12 @@ export async function verifyCustodyDigest(
 			computedDigest: null,
 			expectedDigest: null,
 			problems: ['Document does not contain a custody receipt.'],
-			checkedFiles: {},
-			unchecked: []
+			checkedFiles: {}
 		};
 	}
 
 	const problems: string[] = [];
 	const checkedFiles: Record<string, boolean> = {};
-	const unchecked: string[] = [];
 
 	let expectedDigest: string | null =
 		typeof receipt.digest_sha256 === 'string' && SHA256_RE.test(receipt.digest_sha256)
@@ -449,6 +572,41 @@ export async function verifyCustodyDigest(
 		}
 	}
 
+	const request = jobRequest(document);
+	const statedParams = receipt.params_sha256;
+	if (request !== null && typeof statedParams === 'string' && SHA256_RE.test(statedParams)) {
+		// As the engine's verifier holds a job: the receipt names the job's packs and binds the job's own request.
+		let held = true;
+		const jobPacks = [...new Set(request.models)].sort();
+		for (const [member, stated] of [
+			['bundle_sha256s', bundles],
+			['pipeline_sha256s', pipelines]
+		] as const) {
+			const named = isRecord(stated) ? Object.keys(stated).sort() : null;
+			if (named !== null && (named.length !== jobPacks.length || named.some((name, index) => name !== jobPacks[index]))) {
+				held = false;
+				problems.push(`${member} names ${JSON.stringify(named)}, and the job's models are ${JSON.stringify(request.models)}.`);
+			}
+		}
+		try {
+			const wanted = await sha256Bytes(textEncoder.encode(canonicalJson(boundParams(request), { allowFloats: true })));
+			if (!timingSafeEqualAscii(wanted, statedParams)) {
+				// No digest is printed: one taken over a request that states its terms in a shape no rule binds would be a
+				// digest of those terms. A job read by JSON.parse may have lost a float (1.0 read as 1): it is refused all
+				// the same, never passed, and the problem says so.
+				held = false;
+				problems.push(
+					"params_sha256 is not the hash of the job's own request (its models, model_options, output and mode enforce)." +
+						(mayHaveLostFloats(request.modelOptions ?? {}) ? ` ${LOST_LITERALS.replace('{what}', 'The job')}` : '')
+				);
+			}
+		} catch (err) {
+			held = false;
+			problems.push(`The job's request has no canonical form: ${err instanceof Error ? err.message : String(err)}`);
+		}
+		checkedFiles.request = held;
+	}
+
 	if (options.inputBytes !== undefined) {
 		const actual = await sha256Bytes(options.inputBytes);
 		const matched = typeof receipt.input_sha256 === 'string' && timingSafeEqualAscii(actual, receipt.input_sha256);
@@ -512,17 +670,14 @@ export async function verifyCustodyDigest(
 				problems.push(`Could not canonicalize the event's result: ${err instanceof Error ? err.message : String(err)}`);
 			}
 			if (actual !== null) {
+				// Refused, never passed: an event read by JSON.parse may have lost a float (1.0 read as 1), and then the problem
+				// says so.
 				const matched = typeof boundResult === 'string' && timingSafeEqualAscii(actual, boundResult);
-				if (matched || !mayHaveLostFloats(result)) {
-					checkedFiles.result = matched;
-					if (!matched) {
-						problems.push(
-							`Event deterministic result SHA-256 mismatch: expected ${String(boundResult)}, computed ${actual}.`
-						);
-					}
-				} else {
-					unchecked.push(
-						'result: the event was read without its number literals (JSON.parse reads 1.0 as 1), so its result digest cannot be taken again; read it with parseJson() or pass its text.'
+				checkedFiles.result = matched;
+				if (!matched) {
+					problems.push(
+						`Event deterministic result SHA-256 mismatch: expected ${String(boundResult)}, computed ${actual}.` +
+							(mayHaveLostFloats(result) ? ` ${LOST_LITERALS.replace('{what}', 'The event')}` : '')
 					);
 				}
 			}
@@ -534,8 +689,7 @@ export async function verifyCustodyDigest(
 		computedDigest,
 		expectedDigest,
 		problems,
-		checkedFiles,
-		unchecked
+		checkedFiles
 	};
 }
 

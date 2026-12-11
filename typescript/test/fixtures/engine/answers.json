@@ -33,5 +33,114 @@
     "content_type": "application/json",
     "input": "invoice-with-identifiers.pdf",
     "query": "models=doc-redact"
+  },
+  "doc-redact-terms": {
+    "accept": "multipart/form-data",
+    "body": "doc-redact-terms.answer.multipart",
+    "content_type": "multipart/form-data; boundary=mf-64ea84c5765398fa415112b92e1f8732",
+    "input": "invoice-with-identifiers.pdf",
+    "model_options": {
+      "doc-redact": {
+        "deny_terms": [
+          "Jane Roe",
+          "Zoë Ångström",
+          "王小明",
+          "Ναταλία Παπαδοπούλου"
+        ],
+        "exemption": "PII",
+        "regions": [
+          {
+            "bbox_pt": [
+              72,
+              596,
+              260,
+              612
+            ],
+            "page": 1
+          }
+        ],
+        "rules": [
+          "us_ssn",
+          "email"
+        ]
+      }
+    },
+    "mounted": [
+      "doc-redact"
+    ],
+    "query": "models=doc-redact"
+  },
+  "doc-redact-terms-json": {
+    "accept": null,
+    "body": "doc-redact-terms.answer.json",
+    "content_type": "application/json",
+    "input": "invoice-with-identifiers.pdf",
+    "model_options": {
+      "doc-redact": {
+        "deny_terms": [
+          "Jane Roe",
+          "Zoë Ångström",
+          "王小明",
+          "Ναταλία Παπαδοπούλου"
+        ],
+        "exemption": "PII",
+        "regions": [
+          {
+            "bbox_pt": [
+              72,
+              596,
+              260,
+              612
+            ],
+            "page": 1
+          }
+        ],
+        "rules": [
+          "us_ssn",
+          "email"
+        ]
+      }
+    },
+    "mounted": [
+      "doc-redact"
+    ],
+    "query": "models=doc-redact"
+  },
+  "doc-redact-unnamed": {
+    "accept": "multipart/form-data",
+    "body": "doc-redact-unnamed.answer.multipart",
+    "content_type": "multipart/form-data; boundary=mf-5a2911df4eca2593d045d64503fa274f",
+    "input": "invoice-with-identifiers.pdf",
+    "model_options": {
+      "doc-redact": {
+        "deny_terms": [
+          "Jane Roe",
+          "Zoë Ångström",
+          "王小明",
+          "Ναταλία Παπαδοπούλου"
+        ],
+        "exemption": "PII",
+        "regions": [
+          {
+            "bbox_pt": [
+              72,
+              596,
+              260,
+              612
+            ],
+            "page": 1
+          }
+        ],
+        "rules": [
+          "us_ssn",
+          "email"
+        ]
+      }
+    },
+    "mounted": [
+      "doc-redact",
+      "doc-forensics"
+    ],
+    "query": ""
   }
 }

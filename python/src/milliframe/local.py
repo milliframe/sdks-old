@@ -214,6 +214,7 @@ class SubprocessMfBackend(LocalNanoBackend):
                 cmd.extend(["--out-dir", str(output_dir), "--output", output])
             cmd.append(str(target_path))
 
+            timed_out = False
             try:
                 completed = subprocess.run(
                     cmd,
@@ -224,8 +225,12 @@ class SubprocessMfBackend(LocalNanoBackend):
                 )
             except OSError as err:
                 raise LocalRuntimeError(f"Failed to launch {binary!r}: {err}") from err
-            except subprocess.TimeoutExpired as err:
-                raise LocalRuntimeError(f"Local CLI timed out after {self.timeout}s.") from err
+            except subprocess.TimeoutExpired:
+                timed_out = True
+            if timed_out:
+                # Raised outside the handler, so the error neither chains nor keeps the expired command line, which holds
+                # the options, doc-redact's terms among them.
+                raise LocalRuntimeError(f"Local CLI timed out after {self.timeout}s.")
 
             if completed.returncode != 0:
                 stderr = completed.stderr.strip() or f"exit status {completed.returncode}"

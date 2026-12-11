@@ -6,6 +6,7 @@ import json
 import stat
 import sys
 import tempfile
+import traceback
 import unittest
 from pathlib import Path
 from typing import Any
@@ -180,6 +181,23 @@ class LocalNanoTest(unittest.TestCase):
             # Non-zero CLI exit raises LocalRuntimeError with stderr.
             with self.assertRaisesRegex(LocalRuntimeError, "refused in test"):
                 client.analyze(b"%PDF-1.7", model="doc-forensics", mode="shadow")
+
+    def test_a_timed_out_cli_leaves_its_command_line_out_of_the_error(self) -> None:
+        # The command line holds the options, doc-redact's terms among them: no traceback of the error may show it.
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            stub = tmp / "slow_mf.py"
+            stub.write_text(f"#!{sys.executable}\nimport time\ntime.sleep(5)\n", encoding="utf-8")
+            stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
+            pack_file = tmp / "doc-redact.pack"
+            pack_file.write_bytes(b"pack")
+            client = Client(runtime="local_nano", local_backend=SubprocessMfBackend(packs=[pack_file], mf_bin=str(stub), timeout=0.3))
+            with self.assertRaisesRegex(LocalRuntimeError, "timed out") as caught:
+                client.analyze(b"%PDF-1.7", model="doc-redact", model_options={"doc-redact": {"deny_terms": ["Jane Roe"]}})
+            error = caught.exception
+            self.assertIsNone(error.__cause__)
+            self.assertIsNone(error.__context__)
+            self.assertNotIn("Jane Roe", "".join(traceback.format_exception(type(error), error, error.__traceback__)))
 
     def test_local_nano_rejects_remote_uri(self) -> None:
         client = Client(runtime="local_nano")

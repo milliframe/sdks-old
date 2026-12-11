@@ -30,7 +30,9 @@ from milliframe import (
     SubprocessMfBackend,
     ValidationError,
     VerificationError,
+    compute_params_sha256,
     sha256_bytes,
+    verify_custody_digest,
 )
 from milliframe._multipart import MultipartError, form_data_boundary, read_form_data
 
@@ -88,7 +90,14 @@ class _Replay(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         length = int(self.headers.get("content-length") or 0)
-        self.seen.append({"path": self.path, "accept": self.headers.get("accept"), "body": self.rfile.read(length)})
+        self.seen.append(
+            {
+                "path": self.path,
+                "accept": self.headers.get("accept"),
+                "options": self.headers.get("x-mf-model-options"),
+                "body": self.rfile.read(length),
+            }
+        )
         status, content_type, body = type(self).answer()
         self.send_response(status)
         self.send_header("content-type", content_type)
@@ -301,6 +310,128 @@ class PayloadOverHttpTest(unittest.TestCase):
             Client(api_key="mf_test").analyze(b"%PDF-1.7\n", filename="a.pdf", model="doc-redact", payload=True)
         with self.assertRaisesRegex(ValidationError, "True or False"):
             self.client.analyze(b"%PDF-1.7\n", filename="a.pdf", model="doc-redact", payload="yes")  # type: ignore[call-overload]
+
+
+@unittest.skipUnless(ANSWERS, "the engine fixtures live beside the TypeScript SDK in the repository")
+class RequestHeldTest(unittest.TestCase):
+    """The request a call sent, held to the receipt of the answer: the engine's answers to options naming terms in four
+    scripts, a box of whole numbers and two rules (``doc-redact-terms``), and the same options to a server that ran two
+    packs nobody named (``doc-redact-unnamed``)."""
+
+    OPTIONS: dict[str, Any] = ANSWERS.get("doc-redact-terms", {}).get("model_options", {})
+    TERMS: list[str] = OPTIONS.get("doc-redact", {}).get("deny_terms", [])
+
+    setUp = PayloadOverHttpTest.setUp
+    _serve = PayloadOverHttpTest._serve
+    _replay = PayloadOverHttpTest._replay
+
+    def _analyze(self, key: str, **kwargs: Any) -> Analysis:
+        self._replay(key)
+        kwargs.setdefault("model_options", self.OPTIONS)
+        return self.client.analyze(_input(key), filename="invoice.pdf", payload=True, **kwargs)
+
+    def test_terms_in_any_script_reach_the_server_as_written_in_a_header_of_ascii(self) -> None:
+        self._analyze("doc-redact-terms", model="doc-redact")
+        sent = _Replay.seen[-1]["options"]
+        self.assertTrue(sent.isascii() and sent.isprintable(), sent)
+        self.assertEqual(json.loads(sent), self.OPTIONS)
+        self.assertIn("\\u738b", sent)
+
+    def test_a_request_that_names_terms_is_held_to_the_receipt_without_them(self) -> None:
+        result = self._analyze("doc-redact-terms", model="doc-redact")
+        self.assertIsInstance(result, Analysis)
+        assert result.payload is not None
+        self.assertEqual(result.payload.name, "redacted_pdf")
+        self.assertEqual(result.event.models["doc-redact"]["verdict"], "redacted")
+        self.assertNotIn(b"Jane Roe", result.payload.data)
+        _, body = _answer("doc-redact-terms")
+        for term in self.TERMS:
+            self.assertNotIn(term.encode(), body)
+            self.assertNotIn(json.dumps(term).encode(), body)
+
+    def test_a_document_made_from_other_options_than_the_ones_sent_is_refused(self) -> None:
+        asked = self.OPTIONS["doc-redact"]
+        others = {
+            "the header lost on the way": ("doc-redact", {}),
+            "one term more": ("doc-redact-terms", {"model_options": {"doc-redact": {**asked, "deny_terms": self.TERMS + ["Ola Brenn"]}}}),
+            "a term fewer": ("doc-redact-terms", {"model_options": {"doc-redact": {**asked, "deny_terms": self.TERMS[1:]}}}),
+            "a box moved": ("doc-redact-terms", {"model_options": {"doc-redact": {**asked, "regions": [{"page": 1, "bbox_pt": [72, 596, 260, 613]}]}}}),
+            "a rule fewer": ("doc-redact-terms", {"model_options": {"doc-redact": {**asked, "rules": ["email"]}}}),
+            "no options sent": ("doc-redact-terms", {"model_options": None}),
+            "another mode": ("doc-redact-terms", {"mode": "shadow"}),
+        }
+        for label, (key, kwargs) in others.items():
+            with self.subTest(label):
+                with self.assertRaises(VerificationError) as caught:
+                    self._analyze(key, model="doc-redact", **kwargs)
+                problems = caught.exception.problems
+                self.assertTrue(any(p.startswith("params_sha256 is not the hash of the request that was sent") for p in problems), problems)
+                for term in self.TERMS + ["Ola Brenn"]:
+                    self.assertNotIn(term, " ".join(problems))
+
+    def test_options_for_a_pack_that_did_not_run_never_reached_the_server(self) -> None:
+        # A server refuses options for a pack it does not run, so an answer from a run without that pack is the answer
+        # to a request without the options: here doc-forensics ran alone, and the options named doc-redact.
+        for key in ("doc-forensics", "doc-forensics-json"):
+            for named in ({}, {"model": "doc-forensics"}):
+                with self.subTest(key, **named):
+                    with self.assertRaises(VerificationError) as caught:
+                        self._analyze(key, **named)
+                    self.assertEqual(
+                        list(caught.exception.problems),
+                        [
+                            "model_options names doc-redact, which did not run: the options did not reach the server (a "
+                            "proxy may have dropped the x-mf-model-options header), so the answer is to another request"
+                        ],
+                    )
+        with self.assertRaises(VerificationError) as caught:
+            self._analyze("doc-redact-terms", model="doc-redact", model_options={"doc-redact": ["a b c"]})
+        self.assertIn("model_options.doc-redact was sent as no object", " ".join(caught.exception.problems))
+
+    def test_a_receipt_verifies_from_the_request_you_sent(self) -> None:
+        # The default call answers in JSON, which binds output json: the request as sent, terms listed, is the one signed.
+        self._replay("doc-redact-terms-json")
+        pdf = _input("doc-redact-terms-json")
+        event = self.client.analyze(pdf, filename="invoice.pdf", model="doc-redact", model_options=self.OPTIONS)
+        assert isinstance(event, InferenceEvent) and event.custody is not None
+        self.assertEqual(compute_params_sha256(["doc-redact"], model_options=self.OPTIONS, output="json"), event.custody.params_sha256)
+        check = verify_custody_digest(event, input_bytes=pdf)
+        self.assertTrue(check.ok, check.problems)
+
+    def test_a_receipt_proves_how_many_terms_and_never_which(self) -> None:
+        # The terms are bound by their number alone: other terms of the same number are the same request to a receipt.
+        others = ["Ced Marlow", "Ina Vosk", "Ola Brenn", "Pim Arden"]
+        result = self._analyze("doc-redact-terms", model="doc-redact", model_options={"doc-redact": {**self.OPTIONS["doc-redact"], "deny_terms": others}})
+        self.assertIsInstance(result, Analysis)
+
+    def test_packs_nobody_named_are_held_in_the_order_they_ran(self) -> None:
+        # The server mounted doc-redact, then doc-forensics, and ran both; the event lists them the other way round.
+        _, body = _answer("doc-redact-unnamed")
+        self.assertIn(b'"models":{"doc-forensics":', body)
+        result = self._analyze("doc-redact-unnamed")
+        assert result.payload is not None
+        self.assertEqual(sorted(result.event.models), ["doc-forensics", "doc-redact"])
+        self.assertEqual(_Replay.seen[-1]["path"], "/v1/analyze")
+        with self.assertRaises(VerificationError):
+            self._analyze("doc-redact-unnamed", model_options={"doc-redact": {**self.OPTIONS["doc-redact"], "rules": ["email"]}})
+        # Named in an order other than the one they ran in, the packs are another request.
+        with self.assertRaises(VerificationError):
+            self._analyze("doc-redact-unnamed", models=["doc-forensics", "doc-redact"])
+
+    def test_the_header_holds_visible_ascii_alone(self) -> None:
+        from milliframe.client import _options_header
+
+        sent = _options_header({"doc-redact": {"deny_terms": ["a\x7fb c", "Zo\u00eb"]}})
+        self.assertEqual(sent, '{"doc-redact":{"deny_terms":["a\\u007fb c","Zo\\u00eb"]}}')
+
+    def test_more_packs_than_can_be_ordered_must_be_named(self) -> None:
+        from milliframe.client import _request_problems, _SentRequest
+
+        event = {"custody": {"params_sha256": "sha256:" + "0" * 64}, "models": {f"pack-{n}": {} for n in range(7)}}
+        problems = _request_problems(event, _SentRequest((), None, "enforce"), "both")
+        self.assertEqual(len(problems), 1)
+        self.assertIn("7 packs ran that the call did not name", problems[0])
+        self.assertIn("name them", problems[0])
 
 
 @unittest.skipUnless(ANSWERS, "the engine fixtures live beside the TypeScript SDK in the repository")

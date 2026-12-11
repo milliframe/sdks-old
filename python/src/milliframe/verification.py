@@ -23,6 +23,10 @@ DIGEST_MEMBERS = (
 )
 MEDIA_OUTPUT_KEY = "output_media"
 RESULT_OUTPUT_KEY = "result"
+#: The mode a job runs in: its receipt binds its request in this mode.
+_JOB_MODE = "enforce"
+#: The pack whose options a custody record binds in a form of their own (see ``_bound_options``).
+_DOC_REDACT = "doc-redact"
 
 _SHA256_RE = re.compile(r"^sha256:[a-f0-9]{64}$")
 _HEX_64_RE = re.compile(r"^[a-f0-9]{64}$")
@@ -85,6 +89,39 @@ def _hash_bytes_or_path(source: bytes | str | Path) -> str:
     return sha256_file(source)
 
 
+def _bound_options(model_id: str, options: Any) -> Any:
+    """One pack's options as a custody record binds them, by the engine's own rule.
+
+    Every pack's options are bound as they came, except doc-redact's:
+
+    * the terms it is asked to cut out (``deny_terms``) are bound by their number alone, ``{"count": n}``. A receipt
+      proves how many terms were asked for and nothing of what they were;
+    * every side of a box (``regions[].bbox_pt``) is bound as a number with a fraction, ``132`` as ``132.0``, so a
+      request has one digest whichever way its host wrote a whole number.
+
+    Binding what is bound changes nothing, so a request that lists its terms and a job that states their number bind
+    alike.
+    """
+    if model_id != _DOC_REDACT or not isinstance(options, Mapping):
+        return options
+    bound = dict(options)
+    terms = options.get("deny_terms")
+    if isinstance(terms, (list, tuple)):
+        bound["deny_terms"] = {"count": len(terms)}
+    regions = options.get("regions")
+    if isinstance(regions, (list, tuple)):
+        bound["regions"] = [_bound_region(region) for region in regions]
+    return bound
+
+
+def _bound_region(region: Any) -> Any:
+    sides = region.get("bbox_pt") if isinstance(region, Mapping) else None
+    if not isinstance(sides, (list, tuple)):
+        return region
+    whole = [float(side) if isinstance(side, int) and not isinstance(side, bool) else side for side in sides]
+    return {**region, "bbox_pt": whole}
+
+
 def compute_params_sha256(
     models: Sequence[str],
     *,
@@ -92,13 +129,25 @@ def compute_params_sha256(
     output: str = "both",
     mode: str = "enforce",
 ) -> str:
-    """Compute ``params_sha256`` over normalized request parameters."""
+    """Compute ``params_sha256``: the SHA-256 of the request a custody record binds.
+
+    The request is ``{"models", "model_options", "output", "mode"}`` in canonical JSON: the packs in the order they
+    ran, one options object for each of them and for no other (an empty one for a pack given none), the output asked
+    for and the mode. Each pack's options are bound as the engine binds them. For doc-redact that means its terms by
+    their number alone and the sides of its boxes as numbers with a fraction. Pass the options as you sent them, terms
+    listed, or as a job states them, terms counted: both give the digest the engine signed. A self-hosted server binds
+    ``output="json"`` for its JSON answer and ``"both"`` for an answer in parts. A job binds its own ``output`` in
+    mode ``enforce``.
+    """
     model_list = [str(m) for m in models]
-    opts_in = model_options or {}
-    normalized_options = {m: dict(opts_in.get(m, {})) for m in model_list}
+    given = model_options if isinstance(model_options, Mapping) else {}
+    options: dict[str, Any] = {}
+    for model_id in model_list:
+        bound = _bound_options(model_id, given.get(model_id))
+        options[model_id] = dict(bound) if isinstance(bound, Mapping) else {}
     payload = {
         "models": model_list,
-        "model_options": normalized_options,
+        "model_options": options,
         "output": output,
         "mode": mode,
     }
@@ -181,6 +230,34 @@ def _extract_receipt_and_event(
     return None, None
 
 
+def _job_request(document: Any) -> tuple[list[str], Any, str] | None:
+    """The request a job states and its receipt binds: its packs, their options, the output asked for. ``None`` for
+    any other document. A job is told apart as the engine tells it: a ``job_id`` and a ``status``, no ``session_id``."""
+    if isinstance(document, BatchJob):
+        raw: Mapping[str, Any] = document.raw or {
+            "models": list(document.models),
+            "model_options": document.model_options,
+            "output": document.output,
+        }
+    elif (
+        isinstance(document, Mapping)
+        and "job_id" in document
+        and "status" in document
+        and "session_id" not in document
+        and "digest_sha256" not in document
+    ):
+        raw = document
+    else:
+        return None
+    models = raw.get("models")
+    output = raw.get("output")
+    return (
+        [model for model in models if isinstance(model, str)] if isinstance(models, (list, tuple)) else [],
+        raw.get("model_options"),
+        output if isinstance(output, str) else "both",
+    )
+
+
 def verify_custody_digest(
     receipt_or_doc: CustodyReceipt | InferenceEvent | BatchJob | Mapping[str, Any],
     *,
@@ -197,7 +274,10 @@ def verify_custody_digest(
     Accepts a :class:`CustodyReceipt`, :class:`InferenceEvent`, :class:`BatchJob`,
     or raw dictionary. Recomputes ``digest_sha256`` from canonical JSON, checks
     cross-member bindings and signer structure, and hashes any supplied input,
-    output, or pack files to confirm end-to-end integrity.
+    output, or pack files to confirm end-to-end integrity. A job's own request
+    (its models, model_options and output, in mode ``enforce``) is held to
+    ``params_sha256`` as well (``checked_files["request"]``): a receipt of another
+    request is refused, whether the job states doc-redact's terms or their number.
     """
     receipt, event_dict = _extract_receipt_and_event(receipt_or_doc, event)
     if receipt is None:
@@ -289,6 +369,32 @@ def verify_custody_digest(
             problems.append(
                 f"digest_sha256 mismatch: expected {expected_digest}, computed {computed_digest}."
             )
+
+    request = _job_request(receipt_or_doc)
+    stated_params = receipt.get("params_sha256")
+    if request is not None and isinstance(stated_params, str) and _SHA256_RE.match(stated_params):
+        # As the engine's verifier holds a job: the receipt names the job's packs and binds the job's own request.
+        job_models, job_options, job_output = request
+        held = True
+        for member, stated_packs in (("bundle_sha256s", bundles), ("pipeline_sha256s", pipelines)):
+            if isinstance(stated_packs, dict) and set(stated_packs) != set(job_models):
+                held = False
+                problems.append(f"{member} names {sorted(stated_packs)}, and the job's models are {job_models}.")
+        try:
+            wanted = compute_params_sha256(job_models, model_options=job_options, output=job_output, mode=_JOB_MODE)
+        except (TypeError, ValueError, OverflowError) as err:
+            held = False
+            problems.append(f"The job's request has no canonical form: {err}")
+        else:
+            if not hmac.compare_digest(wanted, stated_params):
+                # No digest is printed: one taken over a request that states its terms in a shape no rule binds
+                # would be a digest of those terms.
+                held = False
+                problems.append(
+                    "params_sha256 is not the hash of the job's own request (its models, model_options, output and "
+                    "mode enforce)."
+                )
+        checked_files["request"] = held
 
     if input_file is not None and input_bytes is not None:
         problems.append("Provide either input_file or input_bytes, not both.")

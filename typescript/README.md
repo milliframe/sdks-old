@@ -84,7 +84,7 @@ console.log(result.event.fused_verdict);
 if (result.payload) await writeFile('contract.redacted.pdf', result.payload.bytes);
 ```
 
-The server sends the file beside the event. Before `analyze` resolves, the client checks the file's SHA-256 against the digest in the event's custody record, the event against its own digests, and your input against `input_sha256`. If anything differs it throws `VerificationError` and returns nothing. A pack that answers in JSON alone gives `result.payload === null`. On the Cloud API the file is an output of the job, fetched with `cloud.downloadOutput(job, { artifact: 'redacted_pdf' })`.
+The server sends the file beside the event. Before `analyze` resolves, the client checks the file's SHA-256 against the digest in the event's custody record, the event against its own digests, your input against `input_sha256`, and your request against `params_sha256`. So a PDF made with other options than the ones you sent is refused, a lost options header included. Terms count by their number only, so other terms of the same number can't be told apart. If anything differs it throws `VerificationError` and returns nothing. A pack that answers in JSON alone gives `result.payload === null`. On the Cloud API the file is an output of the job, fetched with `cloud.downloadOutput(job, { artifact: 'redacted_pdf' })`.
 
 With `--listen 127.0.0.1:8080` in place of `--unix`, use `MilliframeClient.fromLocalServer('http://127.0.0.1:8080')` from a container that joins the server's network (`docker run --rm --network=container:mf ...`): a `--network=none` container publishes no port.
 
@@ -139,7 +139,9 @@ export async function isFromMilliframe(rawBody: Uint8Array, headers: Headers): P
 }
 ```
 
-`verifyCustodyDigest` also works out the event's answer again and holds it to `outputs_sha256.result` (`check.checkedFiles.result`). The digest covers floats such as `1.0` exactly as the engine wrote them. An event this SDK read keeps them. One you read with `JSON.parse` has turned `1.0` into `1`, so read it with `parseJson(text)` or pass the text itself, and `check.unchecked` says when that is what stopped the check. For a Cloud job, pass a line of its `events.jsonl` as `event` and each file you downloaded under its name in `outputs` (`redacted_pdf` for doc-redact).
+`verifyCustodyDigest` also works out the event's answer again and holds it to `outputs_sha256.result` (`check.checkedFiles.result`). The digest covers floats such as `1.0` exactly as the engine wrote them. An event this SDK read keeps them. One you read with `JSON.parse` has turned `1.0` into `1` and rounded any whole number past 2^53, so read it with `parseJson(text)` or pass the text itself: otherwise a digest it changed is refused, and the problem says why. For a Cloud job, pass a line of its `events.jsonl` as `event` and each file you downloaded under its name in `outputs` (`redacted_pdf` for doc-redact).
+
+It also holds a job's receipt to the job's own request (`check.checkedFiles.request`). For any other receipt, compare its `params_sha256` with `computeParamsSha256({ models, modelOptions, output, mode })` over the request you sent. doc-redact's `deny_terms` count by their number only: your list and a job's `{ count: n }` give the same digest, and no receipt holds a term. A box's sides count the same whether you write `72` or `72.0`. Read a job with `parseJson(text)` as well: if its options hold a float such as `1.0` (a normalized box `[0.0, 0.85, 1.0, 1.0]`, say), the same job read by `JSON.parse` is refused.
 
 ## Error handling
 

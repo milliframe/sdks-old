@@ -25,7 +25,9 @@ import {
 	type DownloadOutputOptions,
 	type InferenceEvent,
 	type LocalAnalyzeAdapter,
+	type AnalysisMode,
 	type MediaKind,
+	type OutputMode,
 	type Payload,
 	type PayloadOption,
 	type Status,
@@ -42,7 +44,7 @@ import {
 import { parseJson } from './json.js';
 import { type FormPart, MultipartError, formDataBoundary, readFormData } from './multipart.js';
 import { unixSocketFetch } from './unix.js';
-import { sha256Bytes, toArrayBuffer, verifyCustodyDigest } from './verification.js';
+import { computeParamsSha256, sha256Bytes, toArrayBuffer, verifyCustodyDigest, wireJson, wireOptions } from './verification.js';
 import { BASE_URL, LOCAL_SERVER_URL } from './version.js';
 
 const RETRYABLE_STATUSES = new Set([429, 502, 503, 504]);
@@ -154,12 +156,130 @@ interface HandedBack {
 }
 
 /**
+ * What a call asked a self-hosted server to run, as the server read it: the packs it named (none where it named none,
+ * and the server ran every pack it mounts), the options as sent (read back from the header) and the mode.
+ */
+interface SentRequest {
+	models: string[];
+	modelOptions: Record<string, Record<string, unknown>> | undefined;
+	mode: AnalysisMode;
+}
+
+/**
+ * A server runs the packs a call names in that order, and where it names none every pack it mounts, in the order it
+ * mounted them. No event states that order, so a request that named no pack is held in each order of the packs the
+ * event states, up to this many packs (720 orders).
+ */
+const MAX_UNNAMED_PACKS = 6;
+
+/**
+ * `modelOptions` as the `x-mf-model-options` header carries them: the options as the engine reads them (`wireOptions`:
+ * a float read by `parseJson` keeps its fraction, a caller's own object goes as `JSON.stringify` sends it), on one line
+ * in visible ASCII, every other character escaped (`\u00e9`), since a header value holds no other. A term in any
+ * script reaches the server as written. Options with no JSON form (a BigInt, a cycle) are a `ValidationError`.
+ */
+function optionsHeader(modelOptions: Record<string, unknown>): string {
+	let text: string;
+	try {
+		text = wireJson(wireOptions(modelOptions));
+	} catch (cause) {
+		throw new ValidationError(`modelOptions cannot be sent as JSON: ${cause instanceof Error ? cause.message : String(cause)}`, {
+			code: 'invalid_request'
+		});
+	}
+	return text.replace(/[\u007f-\uffff]/g, (unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, '0')}`);
+}
+
+/** Each order of `items`, the order given first. */
+function* ordersOf<T>(items: readonly T[]): Generator<T[]> {
+	if (items.length <= 1) {
+		yield [...items];
+		return;
+	}
+	for (let index = 0; index < items.length; index += 1) {
+		const rest = [...items.slice(0, index), ...items.slice(index + 1)];
+		for (const tail of ordersOf(rest)) yield [items[index], ...tail];
+	}
+}
+
+/**
+ * Why the event's custody record does not bind the request that was sent (`params_sha256`), or nothing. A server that
+ * ran with other options than the ones sent (a proxy that dropped the header, say) hands back a document made from
+ * another request, which every other digest would still vouch for. doc-redact's terms are bound by their number, so
+ * this holds a request that names terms without any record of them.
+ */
+async function requestProblems(event: Record<string, unknown>, request: SentRequest, output: OutputMode): Promise<string[]> {
+	const custody = event.custody;
+	const stated =
+		custody !== null && typeof custody === 'object' && !Array.isArray(custody)
+			? (custody as Record<string, unknown>).params_sha256
+			: undefined;
+	if (typeof stated !== 'string') return []; // verifyCustodyDigest has said so already
+	const ran = event.models;
+	const packs =
+		request.models.length > 0 ? request.models : ran !== null && typeof ran === 'object' && !Array.isArray(ran) ? Object.keys(ran) : [];
+	// A server refuses options for a pack it does not run, and options that are no object. An answer from a run that left
+	// out a pack the options name is the answer to a request without them: the header did not reach the server.
+	const sent: unknown = request.modelOptions;
+	if (sent !== undefined && (sent === null || typeof sent !== 'object' || Array.isArray(sent))) {
+		return ['model_options was sent as no object, and no server runs such a request: the answer is to another one'];
+	}
+	const given = (sent ?? {}) as Record<string, unknown>;
+	const unrun = Object.keys(given).filter((name) => !packs.includes(name)).sort();
+	if (unrun.length > 0) {
+		return [
+			`model_options names ${unrun.join(', ')}, which did not run: the options did not reach the server (a proxy ` +
+				'may have dropped the x-mf-model-options header), so the answer is to another request'
+		];
+	}
+	const shapeless = Object.keys(given)
+		.filter((name) => given[name] === null || typeof given[name] !== 'object' || Array.isArray(given[name]))
+		.sort();
+	if (shapeless.length > 0) {
+		return [`model_options.${shapeless[0]} was sent as no object, and no server runs such a request`];
+	}
+	let orders: Iterable<string[]>;
+	if (request.models.length > 0) {
+		orders = [request.models];
+	} else {
+		if (packs.length > MAX_UNNAMED_PACKS) {
+			return [
+				`${packs.length} packs ran that the call did not name, in an order the event does not state: name them ` +
+					'(models: [...]) to have the request held to params_sha256'
+			];
+		}
+		orders = ordersOf(packs);
+	}
+	try {
+		for (const order of orders) {
+			if ((await computeParamsSha256({ models: order, modelOptions: request.modelOptions, output, mode: request.mode })) === stated) {
+				return [];
+			}
+		}
+	} catch (cause) {
+		return [`the request that was sent has no canonical form: ${cause instanceof Error ? cause.message : String(cause)}`];
+	}
+	return [
+		`params_sha256 is not the hash of the request that was sent (its packs, model_options, output ${output}, ` +
+			`mode ${request.mode}): the server ran another request`
+	];
+}
+
+/**
  * The event and the payload `source` handed back, held to the event's own custody record. The record must bind the
  * event's result and the input that was sent, and its digest must be the one of what it binds. A payload must be the
  * one the record binds, by name and by SHA-256; a record that binds a payload nobody handed back, or two, is refused.
- * Throws `VerificationError` with every reason; nothing that fails is returned.
+ * The record must bind `request` as well (`params_sha256`, with `output`). Throws `VerificationError` with every
+ * reason; nothing that fails is returned.
  */
-async function heldToCustody(eventValue: unknown, handed: HandedBack | null, input: Uint8Array, source: string): Promise<Analysis> {
+async function heldToCustody(
+	eventValue: unknown,
+	handed: HandedBack | null,
+	input: Uint8Array,
+	source: string,
+	request: SentRequest,
+	output: OutputMode
+): Promise<Analysis> {
 	if (eventValue === null || typeof eventValue !== 'object' || Array.isArray(eventValue)) {
 		throw new MilliframeError(`${source} did not answer with an event.`);
 	}
@@ -200,9 +320,10 @@ async function heldToCustody(eventValue: unknown, handed: HandedBack | null, inp
 	});
 	const held = ['input', 'result', ...(handed !== null ? [`output:${handed.name}`] : [])];
 	const unheld = held.filter((key) => !(key in check.checkedFiles)).map((key) => `${key} was not checked`);
-	if (!check.ok || unheld.length > 0 || (check.unchecked ?? []).length > 0) {
+	const unbound = await requestProblems(event, request, output);
+	if (!check.ok || unheld.length > 0 || unbound.length > 0) {
 		throw new VerificationError(`The answer of ${source} does not hold to its own custody record.`, {
-			problems: [...check.problems, ...unheld, ...(check.unchecked ?? [])]
+			problems: [...check.problems, ...unheld, ...unbound]
 		});
 	}
 	const payload: Payload | null =
@@ -924,9 +1045,11 @@ export class MilliframeClient<R extends ClientRuntime = 'cloud'> {
 	 * `payload: true` (a self-hosted server) answers with an `Analysis`: the event, and what a pack handed on in place
 	 * of the input (doc-redact's redacted PDF, agent-payload-cdr's sanitized message) as a `Payload`, or `null` where
 	 * the event binds none. Before it is returned, the payload's SHA-256 is held to `custody.outputs_sha256.<name>`,
-	 * the event to its own result digest and custody digest, and the input to `input_sha256`; anything that does not
-	 * hold throws `VerificationError`. On a self-hosted server `output` is not sent: the server answers with the event,
-	 * and with the payload as well under `payload: true`.
+	 * the event to its own result digest and custody digest, the input to `input_sha256`, and the request it was sent
+	 * (packs, `modelOptions`, `mode`) to `params_sha256`, so a document made from other options than yours is refused;
+	 * doc-redact's terms are bound by their number, never hashed. Anything that does not hold throws
+	 * `VerificationError`. On a self-hosted server `output` is not sent: the server answers with the event, and with
+	 * the payload as well under `payload: true`.
 	 */
 	analyze(options: AnalyzeOptions & { payload: true }): Promise<Analysis>;
 	analyze(options: AnalyzeOptions & { payload?: false }): Promise<AnalyzeResult<R>>;
@@ -997,8 +1120,10 @@ export class MilliframeClient<R extends ClientRuntime = 'cloud'> {
 			const query = params.toString() ? `?${params.toString()}` : '';
 
 			const extraHeaders: Record<string, string> = {};
+			let sentOptions: string | undefined;
 			if (options.modelOptions) {
-				extraHeaders['x-mf-model-options'] = JSON.stringify(options.modelOptions);
+				sentOptions = optionsHeader(options.modelOptions as Record<string, unknown>);
+				extraHeaders['x-mf-model-options'] = sentOptions;
 			}
 			if (options.sessionId) {
 				extraHeaders['x-mf-session-id'] = options.sessionId;
@@ -1006,7 +1131,18 @@ export class MilliframeClient<R extends ClientRuntime = 'cloud'> {
 			const contentType = options.contentType ?? guessContentType(options.filename) ?? 'application/octet-stream';
 
 			if (payload) {
-				return this.analyzeInParts(`/v1/analyze${query}`, bytes, contentType, extraHeaders);
+				let modelOptions: Record<string, Record<string, unknown>> | undefined;
+				try {
+					modelOptions = sentOptions === undefined ? undefined : (parseJson(sentOptions) as Record<string, Record<string, unknown>>);
+				} catch (cause) {
+					// The options read back as the server reads them: what this reader refuses (a lone surrogate, nesting past
+					// 64 levels), the server refuses too.
+					throw new ValidationError(`modelOptions is not JSON a server reads: ${cause instanceof Error ? cause.message : String(cause)}`, {
+						code: 'invalid_request'
+					});
+				}
+				const request: SentRequest = { models: resolvedModels, modelOptions, mode };
+				return this.analyzeInParts(`/v1/analyze${query}`, bytes, contentType, extraHeaders, request);
 			}
 			const answer = await this.requestJson('POST', `/v1/analyze${query}`, {
 				rawBody: bytes,
@@ -1041,8 +1177,17 @@ export class MilliframeClient<R extends ClientRuntime = 'cloud'> {
 		return job as AnalyzeResult<R>;
 	}
 
-	/** `POST /v1/analyze` asking for the answer in parts: the event, and the payload a pack handed on. */
-	private async analyzeInParts(path: string, input: Uint8Array, contentType: string, extraHeaders: Record<string, string>): Promise<Analysis> {
+	/**
+	 * `POST /v1/analyze` asking for the answer in parts: the event, and the payload a pack handed on. An answer in parts
+	 * binds the request with output both (the event and the document), a JSON answer with output json.
+	 */
+	private async analyzeInParts(
+		path: string,
+		input: Uint8Array,
+		contentType: string,
+		extraHeaders: Record<string, string>,
+		request: SentRequest
+	): Promise<Analysis> {
 		const url = this.baseUrl + path;
 		const headers = this.buildHeaders({
 			contentType,
@@ -1068,7 +1213,7 @@ export class MilliframeClient<R extends ClientRuntime = 'cloud'> {
 			} catch (cause) {
 				throw new MilliframeError(`${url} did not answer with valid JSON.`, { cause });
 			}
-			return heldToCustody(eventValue, null, input, url);
+			return heldToCustody(eventValue, null, input, url, request, 'json');
 		}
 		const events = parts.filter((part) => part.name === 'event');
 		if (events.length !== 1 || events[0].filename !== null) {
@@ -1092,6 +1237,6 @@ export class MilliframeClient<R extends ClientRuntime = 'cloud'> {
 				{ problems: others.map((part) => `${part.name} is one of several payloads handed back`) }
 			);
 		}
-		return heldToCustody(eventValue, others[0] ?? null, input, url);
+		return heldToCustody(eventValue, others[0] ?? null, input, url, request, 'both');
 	}
 }

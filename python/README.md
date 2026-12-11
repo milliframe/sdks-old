@@ -85,7 +85,7 @@ if result.payload is not None:
     Path("contract.redacted.pdf").write_bytes(result.payload.data)
 ```
 
-The server sends the file beside the event. Before `analyze` returns, the client checks the file's SHA-256 against the digest in the event's custody record, the event against its own digests, and your input against `input_sha256`. If anything differs it raises `VerificationError` and returns nothing. A pack that answers in JSON alone gives `result.payload is None`. `SubprocessMfBackend` does the same with the local CLI. On the Cloud API the file is an output of the job, fetched with `cloud.download_output(job, artifact="redacted_pdf")`.
+The server sends the file beside the event. Before `analyze` returns, the client checks the file's SHA-256 against the digest in the event's custody record, the event against its own digests, your input against `input_sha256`, and your request against `params_sha256`. So a PDF made with other options than the ones you sent is refused, a lost options header included. Terms count by their number only, so other terms of the same number can't be told apart. If anything differs it raises `VerificationError` and returns nothing. A pack that answers in JSON alone gives `result.payload is None`. `SubprocessMfBackend` does the same with the local CLI, but skips the request check: the CLI reads your options from its own command line. On the Cloud API the file is an output of the job, fetched with `cloud.download_output(job, artifact="redacted_pdf")`.
 
 With `--listen 127.0.0.1:8080` in place of `--unix`, use `Client.from_local_server("http://127.0.0.1:8080")` from a container that joins the server's network (`docker run --rm --network=container:mf ...`): a `--network=none` container publishes no port.
 
@@ -130,6 +130,8 @@ assert check.ok, check.problems
 def is_from_milliframe(raw_body: bytes, headers: dict) -> bool:
     return verify_webhook_headers(raw_body, headers, secret=os.environ["MILLIFRAME_WEBHOOK_SECRET"], tolerance_sec=300)
 ```
+
+`verify_custody_digest` also holds a job's receipt to the job's own request (`check.checked_files["request"]`). For any other receipt, compare its `params_sha256` with `compute_params_sha256(models, model_options=..., output=..., mode=...)` over the request you sent. doc-redact's `deny_terms` count by their number only: your list and a job's `{"count": n}` give the same digest, and no receipt holds a term.
 
 ## Error handling
 

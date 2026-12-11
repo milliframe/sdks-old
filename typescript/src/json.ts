@@ -52,6 +52,32 @@ export function isFloatLiteral(literal: string): boolean {
 	return /[.eE]/.test(literal);
 }
 
+/**
+ * A copy of `values` in which every number is a float, as a custody record binds the sides of a doc-redact box: a whole
+ * number gains its fraction (`132` is written `132.0`, a whole zero `0.0`), and a float stays the float it was (`-0.0`
+ * included). Any other member is kept as it is.
+ */
+export function asFloats(values: readonly unknown[]): unknown[] {
+	const known = READ.get(values);
+	const literals = new Map<string, string>();
+	const floats = values.map((value, index) => {
+		if (typeof value !== 'number' || !Number.isFinite(value)) return value;
+		const literal = known?.get(String(index));
+		// A whole number has no sign of zero: `-0` reads as one, and JSON.stringify sends a JavaScript -0 as `0`.
+		const float = Object.is(value, -0) && (literal === undefined || !isFloatLiteral(literal)) ? 0 : value;
+		literals.set(String(index), pythonFloatRepr(float));
+		return float;
+	});
+	READ.set(floats, literals);
+	return floats;
+}
+
+/** Mark a container this SDK built as read losslessly: every number in it is the integer it shows. */
+export function asLossless<T extends object>(container: T): T {
+	READ.set(container, new Map());
+	return container;
+}
+
 class Reader {
 	private at = 0;
 

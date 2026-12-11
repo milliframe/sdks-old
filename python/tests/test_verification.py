@@ -257,7 +257,10 @@ class VerificationTest(unittest.TestCase):
         pdf = (folder / "doc-redact.job.redacted.pdf").read_bytes()
         check = verify_custody_digest(job, event=json.loads(events.splitlines()[0]), outputs={"redacted_pdf": pdf, "events_jsonl": events})
         self.assertTrue(check.ok, check.problems)
-        self.assertEqual(check.checked_files, {"output:redacted_pdf": True, "output:events_jsonl": True, "result": True})
+        self.assertEqual(
+            check.checked_files,
+            {"output:redacted_pdf": True, "output:events_jsonl": True, "result": True, "request": True},
+        )
         self.assertEqual(job["custody"]["params_sha256"], compute_params_sha256(["doc-redact"], output="both", mode="enforce"))
         self.assertFalse(verify_custody_digest(job, outputs={"redacted_pdf": pdf[:-1]}).ok)
 

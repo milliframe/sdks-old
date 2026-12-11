@@ -85,6 +85,7 @@ export {
 	verifyCustodyDigest,
 	verifyWebhookHeaders,
 	verifyWebhookSignature,
+	type ParamsRequest,
 	type VerifyCustodyOptions,
 	type VerifyWebhookOptions
 } from './verification.js';

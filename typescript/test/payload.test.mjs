@@ -12,8 +12,15 @@ import {
 	MilliframeClient,
 	MilliframeError,
 	ValidationError,
-	VerificationError
+	VerificationError,
+	canonicalJson,
+	computeCustodyDigest,
+	computeEventResultSha256,
+	computeParamsSha256,
+	parseJson,
+	verifyCustodyDigest
 } from '../dist/index.js';
+import { wireJson, wireOptions } from '../dist/verification.js';
 import { VerificationError as RequiredVerificationError } from '../dist/cjs/index.js';
 import { MultipartError, formDataBoundary, readFormData } from '../dist/multipart.js';
 
@@ -62,7 +69,12 @@ async function replaying(t) {
 		const chunks = [];
 		request.on('data', (chunk) => chunks.push(chunk));
 		request.on('end', () => {
-			state.seen.push({ url: request.url, accept: request.headers.accept, body: Buffer.concat(chunks) });
+			state.seen.push({
+				url: request.url,
+				accept: request.headers.accept,
+				options: request.headers['x-mf-model-options'],
+				body: Buffer.concat(chunks)
+			});
 			const { status, contentType, body } = state.answer();
 			response.writeHead(status, { 'content-type': contentType, 'content-length': String(body.length) });
 			response.end(body);
@@ -292,4 +304,200 @@ test('a refusal keeps its type, and payload is a setting of a self-hosted server
 	await assert.rejects(browser.analyze({ data: new Uint8Array([1]), payload: true }), ValidationError);
 	await assert.rejects(client.analyze({ data: new Uint8Array([1]), payload: 'yes' }), /true or false/);
 	assert.equal(RequiredVerificationError.name, 'VerificationError');
+});
+
+// The request a call sent, held to the receipt of the answer: the engine's answers to options naming terms in four scripts,
+// a box of whole numbers and two rules (doc-redact-terms), and the same options to a server that ran two packs nobody
+// named (doc-redact-unnamed).
+const OPTIONS = ANSWERS['doc-redact-terms'].model_options;
+const TERMS = OPTIONS['doc-redact'].deny_terms;
+
+async function analyzing(t, key) {
+	const { client, state, serve } = await replaying(t);
+	const { contentType, body } = answerOf(key);
+	serve(200, contentType, body);
+	const analyze = (options = {}) =>
+		client.analyze({ data: inputOf(key), filename: 'invoice.pdf', payload: true, modelOptions: OPTIONS, ...options });
+	return { analyze, state, serve };
+}
+
+test('terms in any script reach the server as written, in a header of visible ASCII', async (t) => {
+	const { analyze, state } = await analyzing(t, 'doc-redact-terms');
+	await analyze({ model: 'doc-redact' });
+	const sent = state.seen.at(-1).options;
+	assert.match(sent, /^[\x20-\x7e]+$/);
+	assert.ok(sent.includes('\\u738b'), sent);
+	assert.deepEqual(parseJson(sent), OPTIONS);
+});
+
+test('a request that names terms is held to the receipt without them', async (t) => {
+	const { analyze } = await analyzing(t, 'doc-redact-terms');
+	const result = await analyze({ model: 'doc-redact' });
+	assert.equal(result.payload.name, 'redacted_pdf');
+	assert.equal(result.event.models['doc-redact'].verdict, 'redacted');
+	assert.equal(Buffer.from(result.payload.bytes).includes('Jane Roe'), false);
+	const body = answerOf('doc-redact-terms').body;
+	for (const term of TERMS) {
+		assert.equal(body.includes(term), false, term);
+		assert.equal(body.includes(JSON.stringify(term)), false, term);
+	}
+});
+
+test('a document made from other options than the ones sent is refused', async (t) => {
+	const asked = OPTIONS['doc-redact'];
+	const others = [
+		['the header lost on the way', 'doc-redact', {}],
+		['one term more', 'doc-redact-terms', { modelOptions: { 'doc-redact': { ...asked, deny_terms: [...TERMS, 'Ola Brenn'] } } }],
+		['a term fewer', 'doc-redact-terms', { modelOptions: { 'doc-redact': { ...asked, deny_terms: TERMS.slice(1) } } }],
+		['a box moved', 'doc-redact-terms', { modelOptions: { 'doc-redact': { ...asked, regions: [{ page: 1, bbox_pt: [72, 596, 260, 613] }] } } }],
+		['a rule fewer', 'doc-redact-terms', { modelOptions: { 'doc-redact': { ...asked, rules: ['email'] } } }],
+		['no options sent', 'doc-redact-terms', { modelOptions: undefined }],
+		['another mode', 'doc-redact-terms', { mode: 'shadow' }]
+	];
+	for (const [label, key, options] of others) {
+		const { analyze } = await analyzing(t, key);
+		await assert.rejects(analyze({ model: 'doc-redact', ...options }), (error) => {
+			assert.ok(error instanceof VerificationError, label);
+			assert.ok(error.problems.some((problem) => problem.startsWith('params_sha256 is not the hash of the request that was sent')), label);
+			for (const term of [...TERMS, 'Ola Brenn']) assert.ok(!error.problems.join(' ').includes(term), label);
+			return true;
+		});
+	}
+});
+
+test('options for a pack that did not run never reached the server: refused', async (t) => {
+	// A server refuses options for a pack it does not run, so an answer from a run without that pack is the answer to a
+	// request without the options: here doc-forensics ran alone, and the options named doc-redact.
+	for (const key of ['doc-forensics', 'doc-forensics-json']) {
+		for (const named of [{}, { model: 'doc-forensics' }]) {
+			const { analyze } = await analyzing(t, key);
+			await assert.rejects(analyze(named), (error) => {
+				assert.ok(error instanceof VerificationError);
+				assert.deepEqual(error.problems, [
+					'model_options names doc-redact, which did not run: the options did not reach the server (a proxy may have dropped the x-mf-model-options header), so the answer is to another request'
+				]);
+				return true;
+			});
+		}
+	}
+	const { analyze } = await analyzing(t, 'doc-redact-terms');
+	await assert.rejects(analyze({ model: 'doc-redact', modelOptions: { 'doc-redact': ['a b c'] } }), (error) => {
+		assert.ok(error.problems.some((problem) => problem.startsWith('model_options.doc-redact was sent as no object')));
+		return true;
+	});
+});
+
+test('options no server can read are refused before anything is sent', async (t) => {
+	// A caller's own object is refused by the header writer; a parsed one changed afterwards, by the read-back of what the
+	// writer wrote. A lone surrogate is no text a server reads.
+	const changed = parseJson('{"doc-redact": {"deny_terms": ["abc"]}}');
+	changed['doc-redact'].deny_terms.push('ab\ud800c');
+	for (const modelOptions of [{ 'doc-redact': { deny_terms: ['ab\ud800c'] } }, changed]) {
+		const { analyze, state } = await analyzing(t, 'doc-redact-terms');
+		await assert.rejects(analyze({ model: 'doc-redact', modelOptions }), (error) => {
+			assert.ok(error instanceof ValidationError);
+			assert.equal(error.code, 'invalid_request');
+			return true;
+		});
+		assert.equal(state.seen.length, 0);
+	}
+});
+
+test('a receipt proves how many terms were asked for, never which', async (t) => {
+	const { analyze } = await analyzing(t, 'doc-redact-terms');
+	const others = ['Ced Marlow', 'Ina Vosk', 'Ola Brenn', 'Pim Arden'];
+	const result = await analyze({ model: 'doc-redact', modelOptions: { 'doc-redact': { ...OPTIONS['doc-redact'], deny_terms: others } } });
+	assert.equal(result.payload.name, 'redacted_pdf');
+});
+
+test('a receipt verifies from the request you sent, terms listed', async (t) => {
+	// The default call answers in JSON, which binds output json.
+	const { client, serve } = await replaying(t);
+	const { contentType, body } = answerOf('doc-redact-terms-json');
+	serve(200, contentType, body);
+	const data = inputOf('doc-redact-terms-json');
+	const event = await client.analyze({ data, filename: 'invoice.pdf', model: 'doc-redact', modelOptions: OPTIONS });
+	assert.equal(event.custody.params_sha256, await computeParamsSha256({ models: ['doc-redact'], modelOptions: OPTIONS, output: 'json' }));
+	const check = await verifyCustodyDigest(event, { inputBytes: data });
+	assert.equal(check.ok, true, check.problems.join('; '));
+});
+
+test('packs nobody named are held in the order they ran', async (t) => {
+	// The server mounted doc-redact, then doc-forensics, and ran both; the event lists them the other way round.
+	assert.ok(answerOf('doc-redact-unnamed').body.includes('"models":{"doc-forensics":'));
+	const { analyze, state } = await analyzing(t, 'doc-redact-unnamed');
+	const result = await analyze();
+	assert.equal(result.payload.name, 'redacted_pdf');
+	assert.equal(state.seen.at(-1).url, '/v1/analyze');
+	await assert.rejects(analyze({ modelOptions: { 'doc-redact': { ...OPTIONS['doc-redact'], rules: ['email'] } } }), VerificationError);
+	// Named in an order other than the one they ran in, the packs are another request.
+	await assert.rejects(analyze({ models: ['doc-forensics', 'doc-redact'] }), VerificationError);
+});
+
+test('more packs than can be put in order must be named', async (t) => {
+	// An event of seven packs nobody named: the order they ran in could be any of 5,040, and none is stated.
+	const event = parseJson(answerOf('doc-forensics-json').body);
+	const answer = event.models['doc-forensics'];
+	event.models = Object.fromEntries(Array.from({ length: 7 }, (_, index) => [`pack-${index}`, answer]));
+	event.model_versions = Object.fromEntries(Object.keys(event.models).map((name) => [name, '2026.12.0']));
+	const custody = event.custody;
+	custody.bundle_sha256s = Object.fromEntries(Object.keys(event.models).map((name) => [name, custody.bundle_sha256s['doc-forensics']]));
+	custody.pipeline_sha256s = Object.fromEntries(Object.keys(event.models).map((name) => [name, custody.pipeline_sha256s['doc-forensics']]));
+	custody.outputs_sha256.result = await computeEventResultSha256(event);
+	custody.digest_sha256 = await computeCustodyDigest(custody);
+	const { client, serve } = await replaying(t);
+	serve(200, 'application/json', Buffer.from(canonicalJson(event, { allowFloats: true })));
+	await assert.rejects(client.analyze({ data: inputOf('doc-forensics-json'), filename: 'invoice.pdf', payload: true }), (error) => {
+		assert.ok(error instanceof VerificationError);
+		assert.deepEqual(error.problems, [
+			'7 packs ran that the call did not name, in an order the event does not state: name them (models: [...]) to have the request held to params_sha256'
+		]);
+		return true;
+	});
+});
+
+test('the header holds visible ASCII alone, a delete character escaped too', async (t) => {
+	const { client, state, serve } = await replaying(t);
+	serve(400, 'application/json', Buffer.from(JSON.stringify({ error: { code: 'request_refused', message: 'no', reasons: [] } })));
+	const modelOptions = { 'doc-redact': { deny_terms: ['a\u007fb c', 'Zo\u00eb'] } };
+	await assert.rejects(client.analyze({ data: new Uint8Array([1]), filename: 'a.pdf', model: 'doc-redact', modelOptions }), ValidationError);
+	assert.equal(state.seen.at(-1).options, '{"doc-redact":{"deny_terms":["a\\u007fb c","Zo\\u00eb"]}}');
+});
+
+test('the options header is the request that is hashed: a parsed float keeps its fraction, a caller object goes as JSON.stringify sends it', async (t) => {
+	const refusal = Buffer.from(JSON.stringify({ error: { code: 'request_refused', message: 'no', reasons: [] } }));
+	const cases = [
+		[parseJson('{"office-forensics": {"threshold": 1.0, "big": 1152921504606846976, "box": [0.0, 0.85, 1.0, 1.0]}}'), '{"office-forensics":{"big":1152921504606846976,"box":[0.0,0.85,1.0,1.0],"threshold":1.0}}'],
+		[{ 'office-forensics': { big: 2 ** 60, huge: 1e21, nan: Number.NaN, gone: undefined, when: new Date(0) } }, '{"office-forensics":{"big":1152921504606847000,"huge":1e+21,"nan":null,"when":"1970-01-01T00:00:00.000Z"}}'],
+		[{ 'office-forensics': parseJson('{"threshold": 1.0}'), 'doc-forensics': undefined }, '{"office-forensics":{"threshold":1.0}}']
+	];
+	for (const [modelOptions, header] of cases) {
+		const { client, state, serve } = await replaying(t);
+		serve(400, 'application/json', refusal);
+		await assert.rejects(client.analyze({ data: new Uint8Array([1]), filename: 'a.pdf', model: 'office-forensics', modelOptions }), ValidationError);
+		assert.equal(state.seen.at(-1).options, header);
+		assert.equal(wireJson(wireOptions(modelOptions)), header);
+		// What the server reads of the header, hashed, is what the caller's own options hash to.
+		assert.equal(
+			await computeParamsSha256({ models: ['office-forensics'], modelOptions: parseJson(header), output: 'json' }),
+			await computeParamsSha256({ models: ['office-forensics'], modelOptions, output: 'json' })
+		);
+	}
+});
+
+test('options with no JSON form are a ValidationError before anything is sent, with or without the payload', async (t) => {
+	const cycle = {};
+	cycle.self = cycle;
+	for (const modelOptions of [{ 'doc-redact': { regions: [{ page: 1, bbox_pt: [1n, 0, 1, 1] }] } }, { 'doc-redact': cycle }]) {
+		for (const payload of [false, true]) {
+			const { client, state } = await replaying(t);
+			await assert.rejects(client.analyze({ data: new Uint8Array([1]), filename: 'a.pdf', model: 'doc-redact', modelOptions, payload }), (error) => {
+				assert.ok(error instanceof ValidationError);
+				assert.equal(error.code, 'invalid_request');
+				assert.ok(error.message.startsWith('modelOptions cannot be sent as JSON'));
+				return true;
+			});
+			assert.equal(state.seen.length, 0);
+		}
+	}
 });

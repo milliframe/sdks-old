@@ -288,14 +288,11 @@ export interface CustodyVerification {
 	computedDigest: string | null;
 	expectedDigest: string | null;
 	problems: string[];
-	/** Each file or member held to the receipt, and whether it matched (`input`, `output:<name>`, `pack:<id>`, `result`). */
-	checkedFiles: Record<string, boolean>;
 	/**
-	 * What the receipt binds that could not be checked from what was given, each with its reason: an event read by
-	 * `JSON.parse` has lost which of its numbers were floats (`1.0`), so its `result` cannot be recomputed. Present on
-	 * every value `verifyCustodyDigest` returns.
+	 * Each file or member held to the receipt, and whether it matched (`input`, `output:<name>`, `pack:<id>`, `result`,
+	 * and `request` for a job).
 	 */
-	unchecked?: string[];
+	checkedFiles: Record<string, boolean>;
 }
 
 /** Local in-process adapter interface (implemented by `MountedPack` for zero-upload browser WASM). */

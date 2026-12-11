@@ -214,17 +214,15 @@ test('an engine event of each shipped pack is held to its outputs_sha256.result'
 			const check = await verifyCustodyDigest(given);
 			assert.equal(check.ok, true, `${pack}: ${check.problems.join('; ')}`);
 			assert.equal(check.checkedFiles.result, true, pack);
-			assert.deepEqual(check.unchecked, [], pack);
 		}
 		assert.equal(await computeEventResultSha256(parseJson(text)), bound, pack);
 		assert.equal(await computeEventResultSha256(text), bound, pack);
-		// Read by JSON.parse, 1.0 is 1 and the digest cannot be taken again: said so, and never reported as matched.
+		// Read by JSON.parse, 1.0 is 1 and the digest cannot be taken again: refused, never passed, and the problem says why.
 		assert.notEqual(await computeEventResultSha256(JSON.parse(text)), bound, pack);
 		const lossy = await verifyCustodyDigest(JSON.parse(text));
-		assert.equal(lossy.ok, true, pack);
-		assert.equal(lossy.checkedFiles.result, undefined, pack);
-		assert.equal(lossy.unchecked.length, 1, pack);
-		assert.ok(lossy.unchecked[0].includes('parseJson'), pack);
+		assert.equal(lossy.ok, false, pack);
+		assert.equal(lossy.checkedFiles.result, false, pack);
+		assert.ok(lossy.problems.some((problem) => problem.includes('Read it with parseJson() or pass its text')), pack);
 	}
 });
 
@@ -249,9 +247,10 @@ test('a tampered result is caught, a float rewritten as an integer included', as
 		const dropped = parseJson(text);
 		dropped.reason_codes = dropped.reason_codes.slice(1);
 		await expectMismatch(dropped, 'a reason code dropped');
-		// A tampered event read by JSON.parse is never vouched for: its result is either a mismatch or unchecked.
+		// A tampered event read by JSON.parse is never vouched for: refused.
 		const lossy = await verifyCustodyDigest(JSON.parse(respelled));
-		assert.notEqual(lossy.checkedFiles.result, true, pack);
+		assert.equal(lossy.ok, false, pack);
+		assert.equal(lossy.checkedFiles.result, false, pack);
 		// The receipt's own binding replaced: the digest no longer binds it, and the result no longer matches it.
 		const rebound = parseJson(text);
 		rebound.custody.outputs_sha256.result = `sha256:${'0'.repeat(64)}`;
@@ -272,7 +271,7 @@ test('a doc-redact job: its receipt binds the events, the result and the redacte
 	const line = events.subarray(0, events.indexOf(0x0a));
 	const check = await verifyCustodyDigest(job, { event: line, outputs: { redacted_pdf: pdf, events_jsonl: events } });
 	assert.equal(check.ok, true, check.problems.join('; '));
-	assert.deepEqual(check.checkedFiles, { 'output:redacted_pdf': true, 'output:events_jsonl': true, result: true });
+	assert.deepEqual(check.checkedFiles, { 'output:redacted_pdf': true, 'output:events_jsonl': true, result: true, request: true });
 	assert.equal(parseJson(line).models['doc-redact'].output.sha256, await sha256Bytes(pdf));
 	// The job states no output of its own: its request is the contract's default, output both, and its receipt binds that.
 	assert.equal(read.custody.params_sha256, await computeParamsSha256({ models: ['doc-redact'], output: 'both', mode: 'enforce' }));

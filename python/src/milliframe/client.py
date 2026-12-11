@@ -5,6 +5,7 @@ from __future__ import annotations
 import functools
 import hmac
 import http.client
+import itertools
 import json
 import mimetypes
 import os
@@ -44,7 +45,7 @@ from .types import (
     validate_mode,
     validate_output,
 )
-from .verification import RESULT_OUTPUT_KEY, sha256_bytes, verify_custody_digest
+from .verification import RESULT_OUTPUT_KEY, compute_params_sha256, sha256_bytes, verify_custody_digest
 
 _VALID_RUNTIMES = ("cloud", "self_hosted", "local_nano")
 _RETRYABLE_STATUS_CODES = (429, 502, 503, 504)
@@ -112,12 +113,91 @@ class _HandedBack(NamedTuple):
     data: bytes
 
 
-def _held_to_custody(event_raw: Any, handed: _HandedBack | None, input_bytes: bytes, *, source: str) -> Analysis:
+class _SentRequest(NamedTuple):
+    """What a call asked a self-hosted server to run, as the server read it: the packs it named (none where it named
+    none, and the server ran every pack it mounts), the options as sent (parsed back from the header) and the mode."""
+
+    models: tuple[str, ...]
+    model_options: Any
+    mode: str
+
+
+#: A server runs the packs a call names in that order, and where it names none every pack it mounts, in the order it
+#: mounted them. No event states that order, so a request that named no pack is held in each order of the packs the
+#: event states, up to this many packs (720 orders).
+_MAX_UNNAMED_PACKS = 6
+
+
+def _options_header(model_options: Mapping[str, Any]) -> str:
+    """``model_options`` as the ``x-mf-model-options`` header carries them: JSON in visible ASCII, every other character
+    escaped (``\\u00e9``), since a header value holds no other. A term in any script reaches the server as written.
+    ``json.dumps`` writes ASCII by default and escapes every character outside space to tilde, a delete included."""
+    return json.dumps(dict(model_options), sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+
+
+def _request_problems(event_raw: Mapping[str, Any], request: _SentRequest, output: str) -> list[str]:
+    """Why the event's custody record does not bind the request that was sent (``params_sha256``), or nothing.
+
+    A server that ran with other options than the ones sent (a proxy that dropped the header, say) hands back a
+    document made from another request, which every other digest would still vouch for. doc-redact's terms are bound
+    by their number, so this holds a request that names terms without any record of them.
+    """
+    custody = event_raw.get("custody")
+    stated = custody.get("params_sha256") if isinstance(custody, Mapping) else None
+    if not isinstance(stated, str):
+        return []  # verify_custody_digest has said so already
+    ran = event_raw.get("models")
+    packs = list(request.models) if request.models else [str(name) for name in ran] if isinstance(ran, Mapping) else []
+    # A server refuses options for a pack it does not run, and options that are no object. An answer from a run that
+    # left out a pack the options name is the answer to a request without them: the header did not reach the server.
+    sent = request.model_options
+    if sent is not None and not isinstance(sent, Mapping):
+        return ["model_options was sent as no object, and no server runs such a request: the answer is to another one"]
+    unrun = sorted(str(name) for name in (sent or {}) if name not in packs)
+    if unrun:
+        return [
+            f"model_options names {', '.join(unrun)}, which did not run: the options did not reach the server (a proxy "
+            "may have dropped the x-mf-model-options header), so the answer is to another request"
+        ]
+    shapeless = sorted(str(name) for name, options in (sent or {}).items() if not isinstance(options, Mapping))
+    if shapeless:
+        return [f"model_options.{shapeless[0]} was sent as no object, and no server runs such a request"]
+    if request.models:
+        orders: Iterable[Sequence[str]] = (request.models,)
+    else:
+        if len(packs) > _MAX_UNNAMED_PACKS:
+            return [
+                f"{len(packs)} packs ran that the call did not name, in an order the event does not state: name them "
+                "(models=[...]) to have the request held to params_sha256"
+            ]
+        orders = itertools.permutations(packs)
+    try:
+        for order in orders:
+            if compute_params_sha256(order, model_options=request.model_options, output=output, mode=request.mode) == stated:
+                return []
+    except (TypeError, ValueError, OverflowError) as err:
+        return [f"the request that was sent has no canonical form: {err}"]
+    return [
+        f"params_sha256 is not the hash of the request that was sent (its packs, model_options, output {output}, "
+        f"mode {request.mode}): the server ran another request"
+    ]
+
+
+def _held_to_custody(
+    event_raw: Any,
+    handed: _HandedBack | None,
+    input_bytes: bytes,
+    *,
+    source: str,
+    request: _SentRequest | None = None,
+    output: str = "both",
+) -> Analysis:
     """The event and the payload ``source`` handed back, held to the event's own custody record.
 
     The record must bind the event's result and the input that was sent, and its digest must be the one of what it
     binds. A payload must be the one record binds, by name and by SHA-256; a record that binds a payload nobody handed
-    back, or two, is refused. Raises :class:`VerificationError` with every reason; nothing that fails is returned.
+    back, or two, is refused. Where ``request`` is given, the record must bind it as well (``params_sha256``, with
+    ``output``). Raises :class:`VerificationError` with every reason; nothing that fails is returned.
     """
     if not isinstance(event_raw, Mapping):
         raise MilliframeError(f"{source} did not answer with an event.")
@@ -167,10 +247,11 @@ def _held_to_custody(event_raw: Any, handed: _HandedBack | None, input_bytes: by
         ) from err
     held = ["input", "result"] + ([f"output:{name}"] if name is not None else [])
     unheld = [f"{key} was not checked" for key in held if key not in check.checked_files]
-    if not check.ok or unheld:
+    unbound = _request_problems(event_raw, request, output) if request is not None else []
+    if not check.ok or unheld or unbound:
         raise VerificationError(
             f"The answer of {source} does not hold to its own custody record.",
-            problems=tuple(check.problems) + tuple(unheld),
+            problems=tuple(check.problems) + tuple(unheld) + tuple(unbound),
         )
     if handed is None or name is None:
         return Analysis(event=event, payload=None)
@@ -1011,8 +1092,10 @@ class Client:
         :class:`Analysis`: the event, and what a pack handed on in place of the input (doc-redact's redacted PDF,
         agent-payload-cdr's sanitized message) as :class:`Payload`, or ``None`` where the event binds none. Before it is
         returned, the payload's SHA-256 is held to ``custody.outputs_sha256.<name>``, the event to its own result
-        digest and custody digest, and the input to ``input_sha256``; anything that does not hold raises
-        :class:`VerificationError`. A Cloud job hands its payload on as an output of the job instead:
+        digest and custody digest, and the input to ``input_sha256``. From a self-hosted server, the request it was
+        sent (packs, ``model_options``, ``mode``) is held to ``params_sha256`` too, so a document made from other
+        options than yours is refused; doc-redact's terms are bound by their number, never hashed. Anything that does
+        not hold raises :class:`VerificationError`. A Cloud job hands its payload on as an output of the job instead:
         ``download_output(job, artifact="redacted_pdf")``. On a self-hosted server ``output`` is not sent: the server
         answers with the event, and with the payload as well under ``payload=True``.
         """
@@ -1101,17 +1184,20 @@ class Client:
             qs = ("?" + urllib.parse.urlencode(query_params)) if query_params else ""
 
             extra_headers: dict[str, str] = {}
+            sent_options: str | None = None
             if model_options:
-                extra_headers["x-mf-model-options"] = json.dumps(
-                    dict(model_options),
-                    sort_keys=True,
-                    separators=(",", ":"),
-                )
+                sent_options = _options_header(model_options)
+                extra_headers["x-mf-model-options"] = sent_options
             if session_id is not None:
                 extra_headers["x-mf-session-id"] = session_id
 
             if payload:
-                return self._analyze_in_parts(f"/v1/analyze{qs}", raw_bytes, resolved_ct, extra_headers)
+                request = _SentRequest(
+                    tuple(resolved_models),
+                    json.loads(sent_options) if sent_options is not None else None,
+                    mode,
+                )
+                return self._analyze_in_parts(f"/v1/analyze{qs}", raw_bytes, resolved_ct, extra_headers, request)
             _, answer = self._request_json(
                 "POST",
                 f"/v1/analyze{qs}",
@@ -1172,8 +1258,10 @@ class Client:
         raw_bytes: bytes,
         content_type: str,
         extra_headers: Mapping[str, str],
+        request: _SentRequest,
     ) -> Analysis:
-        """``POST /v1/analyze`` asking for the answer in parts: the event, and the payload a pack handed on."""
+        """``POST /v1/analyze`` asking for the answer in parts: the event, and the payload a pack handed on. An answer in
+        parts binds the request with ``output`` both (the event and the document), a JSON answer with ``output`` json."""
         url = self.base_url + path
         headers = self._build_headers(
             authenticated=False,
@@ -1194,7 +1282,7 @@ class Client:
                 event_json = json.loads(body.decode("utf-8"))
             except (UnicodeDecodeError, ValueError) as err:
                 raise MilliframeError(f"{url} did not answer with valid JSON.") from err
-            return _held_to_custody(event_json, None, raw_bytes, source=url)
+            return _held_to_custody(event_json, None, raw_bytes, source=url, request=request, output="json")
         events = [part for part in parts if part.name == "event"]
         if len(events) != 1 or events[0].filename is not None:
             raise MilliframeError(f"{url} answered in parts without its one event part.")
@@ -1214,4 +1302,4 @@ class Client:
         handed = (
             _HandedBack(others[0].name, others[0].filename, others[0].content_type, others[0].data) if others else None
         )
-        return _held_to_custody(event_raw, handed, raw_bytes, source=url)
+        return _held_to_custody(event_raw, handed, raw_bytes, source=url, request=request, output="both")
