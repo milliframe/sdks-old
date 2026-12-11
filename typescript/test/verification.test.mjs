@@ -1,11 +1,15 @@
 // Offline custody digest, canonical JSON, and webhook HMAC verification tests.
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import {
+	MilliframeClient,
 	canonicalJson,
 	computeCustodyDigest,
+	computeEventResultSha256,
 	computeParamsSha256,
+	parseJson,
 	sha256Bytes,
 	verifyCustodyDigest,
 	verifyWebhookHeaders,
@@ -191,4 +195,108 @@ test('webhook HMAC-SHA256 verification handles valid, tampered, and expired deli
 	assert.equal(await verifyWebhookSignature(`${payload} `, sig, ts, secret, { toleranceSec: null }), false);
 	assert.equal(await verifyWebhookSignature(payload, 'zzzz', ts, secret, { toleranceSec: null }), false);
 	assert.equal(await verifyWebhookHeaders(payload, {}, secret, { toleranceSec: null }), false);
+});
+
+// Events the engine wrote (mf analyze over each shipped pack's own golden input: test/fixtures/engine/README.md). Every
+// one holds floats written as 1.0 inside its deterministic result, which JSON.parse reads as 1.
+const PACKS = ['doc-forensics', 'office-forensics', 'agent-payload-cdr', 'doc-redact'];
+const engineFile = (name) => new Uint8Array(readFileSync(new URL(`./fixtures/engine/${name}`, import.meta.url)));
+const decoder = new TextDecoder();
+
+test('an engine event of each shipped pack is held to its outputs_sha256.result', async () => {
+	for (const pack of PACKS) {
+		const bytes = engineFile(`${pack}.event.json`);
+		const text = decoder.decode(bytes);
+		const bound = JSON.parse(text).custody.outputs_sha256.result;
+		assert.ok(/:1\.0[,}\]]/.test(text), `${pack}: the event holds a float written as 1.0`);
+		// As text, as bytes, and as read by parseJson: the result is recomputed and matches.
+		for (const given of [text, bytes, parseJson(text)]) {
+			const check = await verifyCustodyDigest(given);
+			assert.equal(check.ok, true, `${pack}: ${check.problems.join('; ')}`);
+			assert.equal(check.checkedFiles.result, true, pack);
+			assert.deepEqual(check.unchecked, [], pack);
+		}
+		assert.equal(await computeEventResultSha256(parseJson(text)), bound, pack);
+		assert.equal(await computeEventResultSha256(text), bound, pack);
+		// Read by JSON.parse, 1.0 is 1 and the digest cannot be taken again: said so, and never reported as matched.
+		assert.notEqual(await computeEventResultSha256(JSON.parse(text)), bound, pack);
+		const lossy = await verifyCustodyDigest(JSON.parse(text));
+		assert.equal(lossy.ok, true, pack);
+		assert.equal(lossy.checkedFiles.result, undefined, pack);
+		assert.equal(lossy.unchecked.length, 1, pack);
+		assert.ok(lossy.unchecked[0].includes('parseJson'), pack);
+	}
+});
+
+test('a tampered result is caught, a float rewritten as an integer included', async () => {
+	for (const pack of PACKS) {
+		const text = decoder.decode(engineFile(`${pack}.event.json`));
+		const expectMismatch = async (tampered, why) => {
+			const check = await verifyCustodyDigest(tampered);
+			assert.equal(check.ok, false, `${pack}: ${why}`);
+			assert.equal(check.checkedFiles.result, false, `${pack}: ${why}`);
+			assert.ok(check.problems.some((problem) => problem.includes('deterministic result SHA-256 mismatch')), `${pack}: ${why}`);
+		};
+		// The confidence of a finding written 1 where the engine wrote 1.0: the same number to JavaScript, another answer to the receipt.
+		const respelled = text.replace('"confidence":1.0', '"confidence":1');
+		assert.notEqual(respelled, text);
+		await expectMismatch(respelled, 'a float rewritten as an integer');
+		// Another verdict.
+		const event = parseJson(text);
+		const verdict = event.fused_verdict === 'block' ? 'ok' : 'block';
+		await expectMismatch(text.replace(`"fused_verdict":"${event.fused_verdict}"`, `"fused_verdict":"${verdict}"`), 'another verdict');
+		// A reason code dropped.
+		const dropped = parseJson(text);
+		dropped.reason_codes = dropped.reason_codes.slice(1);
+		await expectMismatch(dropped, 'a reason code dropped');
+		// A tampered event read by JSON.parse is never vouched for: its result is either a mismatch or unchecked.
+		const lossy = await verifyCustodyDigest(JSON.parse(respelled));
+		assert.notEqual(lossy.checkedFiles.result, true, pack);
+		// The receipt's own binding replaced: the digest no longer binds it, and the result no longer matches it.
+		const rebound = parseJson(text);
+		rebound.custody.outputs_sha256.result = `sha256:${'0'.repeat(64)}`;
+		const check = await verifyCustodyDigest(rebound);
+		assert.equal(check.ok, false, pack);
+		assert.ok(check.problems.some((problem) => problem.includes('digest_sha256 mismatch')), pack);
+		assert.equal(check.checkedFiles.result, false, pack);
+	}
+});
+
+test('a doc-redact job: its receipt binds the events, the result and the redacted PDF it delivered', async () => {
+	const job = decoder.decode(engineFile('doc-redact.job.json'));
+	const events = engineFile('doc-redact.job.events.jsonl');
+	const pdf = engineFile('doc-redact.job.redacted.pdf');
+	const read = parseJson(job);
+	assert.equal(read.status, 'completed');
+	assert.deepEqual(Object.keys(read.artifacts.structured_urls), ['redacted_pdf']);
+	const line = events.subarray(0, events.indexOf(0x0a));
+	const check = await verifyCustodyDigest(job, { event: line, outputs: { redacted_pdf: pdf, events_jsonl: events } });
+	assert.equal(check.ok, true, check.problems.join('; '));
+	assert.deepEqual(check.checkedFiles, { 'output:redacted_pdf': true, 'output:events_jsonl': true, result: true });
+	assert.equal(parseJson(line).models['doc-redact'].output.sha256, await sha256Bytes(pdf));
+	// The job states no output of its own: its request is the contract's default, output both, and its receipt binds that.
+	assert.equal(read.custody.params_sha256, await computeParamsSha256({ models: ['doc-redact'], output: 'both', mode: 'enforce' }));
+	// One byte of the document changed: the receipt says so.
+	const altered = pdf.slice();
+	altered[altered.length - 10] ^= 0x01;
+	const tampered = await verifyCustodyDigest(job, { event: line, outputs: { redacted_pdf: altered } });
+	assert.equal(tampered.ok, false);
+	assert.equal(tampered.checkedFiles['output:redacted_pdf'], false);
+	// A job without its event: everything else is checked, and the result is not claimed.
+	const alone = await verifyCustodyDigest(read);
+	assert.equal(alone.ok, true);
+	assert.equal(alone.checkedFiles.result, undefined);
+});
+
+test('an event the client reads from a server is held to its result as it came', async () => {
+	const text = decoder.decode(engineFile('doc-forensics.event.json'));
+	const client = MilliframeClient.fromLocalServer('http://127.0.0.1:9', {
+		maxRetries: 0,
+		fetch: async () => new Response(text, { status: 200, headers: { 'content-type': 'application/json' } })
+	});
+	const event = await client.analyze({ data: encoder.encode('%PDF-1.7'), filename: 'invoice.pdf', model: 'doc-forensics' });
+	const check = await verifyCustodyDigest(event);
+	assert.equal(check.ok, true, check.problems.join('; '));
+	assert.equal(check.checkedFiles.result, true);
+	assert.deepEqual(event, JSON.parse(text));
 });

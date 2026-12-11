@@ -1,0 +1,20 @@
+# Engine output, byte for byte
+
+What the Milliframe engine wrote, kept as it wrote it, so that both SDKs are held to real answers and not to documents
+written by hand. Every event here holds floats written as `1.0` inside its deterministic result, which is what
+`outputs_sha256.result` binds and what `JSON.parse` reads as `1`.
+
+| File | What it is |
+|---|---|
+| `doc-forensics.event.json` | `mf analyze` over the doc-forensics pack's golden input (a tampered invoice PDF) |
+| `office-forensics.event.json` | the same over the office-forensics pack's golden input (an email with a hidden order) |
+| `agent-payload-cdr.event.json` | the same over the agent-payload-cdr pack's golden input (an MCP tool result with injected text) |
+| `doc-redact.event.json` | the same over the doc-redact pack's golden input (a release with identifiers) |
+| `doc-redact.job.json` | a finished doc-redact batch job (`mf-server --oneshot` over a local spool, no `output` stated, so `both`) |
+| `doc-redact.job.events.jsonl` | that job's events file |
+| `doc-redact.job.redacted.pdf` | the redacted PDF that job delivered under `structured_urls.redacted_pdf` |
+
+The packs are development bundles signed with the engine's public selftest key, the receipts are unsigned
+(`signer_kind: none`), and the engine named itself `milliframe-engine 0.1.0` (`MF_ENGINE_BUNDLE`). In
+`doc-redact.job.json` the `file://` addresses name a neutral folder in place of the one the job ran in: no receipt
+binds an address, so every digest is the engine's own.

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -235,6 +236,30 @@ class VerificationTest(unittest.TestCase):
         self.assertFalse(verify_webhook_signature(payload, sig, ts, "wrong-secret", tolerance_sec=None))
         self.assertFalse(verify_webhook_signature(payload, "not-hex", ts, secret, tolerance_sec=None))
         self.assertFalse(verify_webhook_headers(payload, {}, secret, tolerance_sec=None))
+
+    def test_engine_events_of_each_shipped_pack_and_a_doc_redact_job(self) -> None:
+        # The engine's own output, shared with the TypeScript SDK's tests so that both are held to the same bytes.
+        folder = Path(__file__).resolve().parents[2] / "typescript" / "test" / "fixtures" / "engine"
+        if not folder.is_dir():
+            self.skipTest("the engine fixtures live beside the TypeScript SDK in the repository")
+        for pack in ("doc-forensics", "office-forensics", "agent-payload-cdr", "doc-redact"):
+            with self.subTest(pack):
+                event = json.loads((folder / f"{pack}.event.json").read_bytes())
+                check = verify_custody_digest(event)
+                self.assertTrue(check.ok, check.problems)
+                self.assertTrue(check.checked_files["result"])
+                self.assertEqual(compute_event_result_sha256(event), event["custody"]["outputs_sha256"]["result"])
+                # The confidence of a finding written 1 where the engine wrote 1.0 is another answer.
+                respelled = json.loads((folder / f"{pack}.event.json").read_text(encoding="utf-8").replace('"confidence":1.0', '"confidence":1', 1))
+                self.assertFalse(verify_custody_digest(respelled).checked_files["result"])
+        job = json.loads((folder / "doc-redact.job.json").read_bytes())
+        events = (folder / "doc-redact.job.events.jsonl").read_bytes()
+        pdf = (folder / "doc-redact.job.redacted.pdf").read_bytes()
+        check = verify_custody_digest(job, event=json.loads(events.splitlines()[0]), outputs={"redacted_pdf": pdf, "events_jsonl": events})
+        self.assertTrue(check.ok, check.problems)
+        self.assertEqual(check.checked_files, {"output:redacted_pdf": True, "output:events_jsonl": True, "result": True})
+        self.assertEqual(job["custody"]["params_sha256"], compute_params_sha256(["doc-redact"], output="both", mode="enforce"))
+        self.assertFalse(verify_custody_digest(job, outputs={"redacted_pdf": pdf[:-1]}).ok)
 
 
 if __name__ == "__main__":

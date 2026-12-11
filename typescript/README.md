@@ -126,6 +126,8 @@ export async function isFromMilliframe(rawBody: Uint8Array, headers: Headers): P
 }
 ```
 
+`verifyCustodyDigest` also works out the event's answer again and holds it to `outputs_sha256.result` (`check.checkedFiles.result`). The digest covers floats such as `1.0` exactly as the engine wrote them. An event this SDK read keeps them. One you read with `JSON.parse` has turned `1.0` into `1`, so read it with `parseJson(text)` or pass the text itself, and `check.unchecked` says when that is what stopped the check. For a Cloud job, pass a line of its `events.jsonl` as `event` and each file you downloaded under its name in `outputs` (`redacted_pdf` for doc-redact).
+
 ## Error handling
 
 Every error extends `MilliframeError`: `ApiError`, `AuthenticationError` (401), `PaymentRequiredError` (402), `PermissionDeniedError` (403), `NotFoundError` (404), `ConflictError` (409), `ValidationError` (400/422), `RateLimitError` (429), `ServiceUnavailableError` (503; `code` `not_open` while the hosted API is not open, thrown at once and never retried), `JobTimeoutError`, and `LocalRuntimeError`.

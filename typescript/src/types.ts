@@ -56,7 +56,13 @@ export interface PiiVideoOptions {
 	roi_always_blur_zones?: NormalizedBBox[];
 }
 
+/**
+ * The contract's options for doc-forensics (batch-job.v1 `$defs.doc_forensics_options`). The doc-forensics engine takes
+ * no `model_options` today: a request or job that sets any of these is refused (`request_refused`). The type is kept
+ * for 0.1.x compatibility and will follow the contract when the two are aligned.
+ */
 export interface DocForensicsOptions {
+	/** @deprecated Refused by the doc-forensics engine, which runs every check of its pack. */
 	checks?: Array<
 		| 'xref_revisions'
 		| 'fonts'
@@ -66,8 +72,11 @@ export interface DocForensicsOptions {
 		| 'image_exif_dqt'
 		| 'c2pa'
 	>;
+	/** @deprecated Refused by the doc-forensics engine. */
 	suppress_benign_resaves?: boolean;
+	/** @deprecated Refused by the doc-forensics engine. */
 	include_visible_text?: boolean;
+	/** @deprecated Refused by the doc-forensics engine. */
 	max_pages?: number;
 }
 
@@ -253,7 +262,14 @@ export interface CustodyVerification {
 	computedDigest: string | null;
 	expectedDigest: string | null;
 	problems: string[];
+	/** Each file or member held to the receipt, and whether it matched (`input`, `output:<name>`, `pack:<id>`, `result`). */
 	checkedFiles: Record<string, boolean>;
+	/**
+	 * What the receipt binds that could not be checked from what was given, each with its reason: an event read by
+	 * `JSON.parse` has lost which of its numbers were floats (`1.0`), so its `result` cannot be recomputed. Present on
+	 * every value `verifyCustodyDigest` returns.
+	 */
+	unchecked?: string[];
 }
 
 /** Local in-process adapter interface (implemented by `MountedPack` for zero-upload browser WASM). */

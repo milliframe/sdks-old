@@ -35,6 +35,7 @@ import {
 	validateMode,
 	validateOutput
 } from './types.js';
+import { parseJson } from './json.js';
 import { unixSocketFetch } from './unix.js';
 import { sha256Bytes, toArrayBuffer } from './verification.js';
 import { BASE_URL, LOCAL_SERVER_URL } from './version.js';
@@ -409,7 +410,8 @@ export class MilliframeClient<R extends ClientRuntime = 'cloud'> {
 		});
 		const text = await response.text();
 		try {
-			return JSON.parse(text);
+			// Read with every number literal kept, so that an event's result digest can be taken again from it.
+			return parseJson(text);
 		} catch (cause) {
 			throw new MilliframeError(`${url} did not answer with valid JSON.`, { cause });
 		}

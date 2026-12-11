@@ -1,0 +1,49 @@
+{
+  "artifacts": {
+    "audit_certificate_url": "file:///data/out/job_0DOCREDACT0001_receipt.json",
+    "events_jsonl_url": "file:///data/out/job_0DOCREDACT0001_events.jsonl",
+    "structured_urls": {
+      "redacted_pdf": "file:///data/out/job_0DOCREDACT0001_redacted.pdf"
+    }
+  },
+  "billing": null,
+  "chunk_sec": null,
+  "completed_at_utc": "2026-12-11T09:44:09Z",
+  "created_at_utc": "2026-12-11T12:00:00Z",
+  "custody": {
+    "bundle_sha256s": {
+      "doc-redact": "sha256:c9a06d538b7975edf82da55880f03dda92799aee8fa18b198434b2796ede175e"
+    },
+    "digest_sha256": "sha256:528f0198154e30d5896be19cd0694811412039cb551904a02d6403ae8f6d2080",
+    "input_sha256": "sha256:06f10fe1c38ac092806dadebb93186daf86ab2ec1727d0cfb6dbca36c1348979",
+    "output_sha256": null,
+    "outputs_sha256": {
+      "events_jsonl": "sha256:eed6aa6a0231ed83b13a7fa7e94333320bf00f8b1077a5c37c56b22c3d566aca",
+      "redacted_pdf": "sha256:d886b49881b69aa7ecc57c341dc33580c68ab19e90434c59f2b0fa8c0d786b00",
+      "result": "sha256:4cf34ca4913972d0cad6eb4982241cd2f0527df07f94eaeda3269c83645dcfec"
+    },
+    "params_sha256": "sha256:13fddf848849878003b890de912834ba0c1cc7bbbba0c6e011d9a25e877c6d05",
+    "pipeline_sha256s": {
+      "doc-redact": "sha256:639db2fc45c7bb71fba06bbe9c430bf36f2cc10f9fd5e89c59411a24688d51ce"
+    },
+    "signature": null,
+    "signed_at_utc": null,
+    "signer_kind": "none",
+    "signing_key_id": null
+  },
+  "delivery_mode": "self_hosted_container",
+  "error": null,
+  "expires_at_utc": null,
+  "job_id": "job_0DOCREDACT0001",
+  "media_kind": "document",
+  "models": [
+    "doc-redact"
+  ],
+  "output_ttl_sec": 3600,
+  "resolved_model_versions": {
+    "doc-redact": "2026.12.0"
+  },
+  "schema_version": "1.0.0",
+  "source_uri": "file:///data/inbound/release.pdf",
+  "status": "completed"
+}

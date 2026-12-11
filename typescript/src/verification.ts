@@ -1,5 +1,6 @@
 /** Offline chain-of-custody SHA-256 and webhook HMAC-SHA256 verification using WebCrypto. */
 
+import { carryNumberLiterals, isFloatLiteral, numberLiterals, parseJson, pythonFloatRepr, readLosslessly } from './json.js';
 import type {
 	AnalysisMode,
 	BatchJob,
@@ -55,34 +56,51 @@ function compareCodePoints(left: string, right: string): number {
 	}
 }
 
-function formatCanonical(value: unknown, depth: number, allowFloats: boolean): string {
+/**
+ * A number in the canonical form. `literal` is its own spelling where `parseJson` kept it: a float's (written as Python's
+ * `repr` writes the double), or an integer's past 2^53 (written digit for digit). A number without one is a float
+ * exactly when it has a fraction, so a float such as `1.0` that `JSON.parse` read keeps no mark of having been one.
+ */
+function formatNumber(value: number, literal: string | undefined, allowFloats: boolean): string {
+	if (!Number.isFinite(value)) {
+		throw new RangeError('Canonical JSON does not allow NaN or Infinity.');
+	}
+	if (literal !== undefined && !isFloatLiteral(literal)) return literal;
+	if (literal !== undefined || !Number.isInteger(value)) {
+		if (!allowFloats) {
+			throw new RangeError('Canonical custody JSON must not contain floating-point numbers.');
+		}
+		return pythonFloatRepr(value);
+	}
+	if (Object.is(value, -0)) return '0';
+	return Number.isSafeInteger(value) ? String(value) : BigInt(value).toString();
+}
+
+function formatCanonical(value: unknown, depth: number, allowFloats: boolean, literal?: string): string {
 	if (value === null) return 'null';
 	if (typeof value === 'boolean') return value ? 'true' : 'false';
 	if (typeof value === 'string') return JSON.stringify(value);
-	if (typeof value === 'number') {
-		if (!Number.isFinite(value)) {
-			throw new RangeError('Canonical JSON does not allow NaN or Infinity.');
-		}
-		if (!allowFloats && !Number.isInteger(value)) {
-			throw new RangeError('Canonical custody JSON must not contain floating-point numbers.');
-		}
-		return Object.is(value, -0) ? '0' : JSON.stringify(value);
-	}
+	if (typeof value === 'number') return formatNumber(value, literal, allowFloats);
 	if (Array.isArray(value)) {
 		if (value.length === 0) return '[]';
+		const literals = numberLiterals(value);
 		const childIndent = '  '.repeat(depth + 1);
 		const closeIndent = '  '.repeat(depth);
-		const items = value.map((item) => `${childIndent}${formatCanonical(item, depth + 1, allowFloats)}`);
+		const items = value.map(
+			(item, index) => `${childIndent}${formatCanonical(item, depth + 1, allowFloats, literals?.get(String(index)))}`
+		);
 		return `[\n${items.join(',\n')}\n${closeIndent}]`;
 	}
 	if (typeof value === 'object') {
 		const record = value as Record<string, unknown>;
+		const literals = numberLiterals(record);
 		const keys = Object.keys(record).sort(compareCodePoints);
 		if (keys.length === 0) return '{}';
 		const childIndent = '  '.repeat(depth + 1);
 		const closeIndent = '  '.repeat(depth);
 		const entries = keys.map(
-			(key) => `${childIndent}${JSON.stringify(key)}: ${formatCanonical(record[key], depth + 1, allowFloats)}`
+			(key) =>
+				`${childIndent}${JSON.stringify(key)}: ${formatCanonical(record[key], depth + 1, allowFloats, literals?.get(key))}`
 		);
 		return `{\n${entries.join(',\n')}\n${closeIndent}}`;
 	}
@@ -90,12 +108,66 @@ function formatCanonical(value: unknown, depth: number, allowFloats: boolean): s
 }
 
 /**
- * Serialize a value in Milliframe's canonical UTF-8 JSON form:
- * object keys sorted by Unicode code point, two-space indentation,
- * non-ASCII preserved, and one trailing newline.
+ * Serialize a value in Milliframe's canonical UTF-8 JSON form: object keys sorted by Unicode code point, two-space
+ * indentation, non-ASCII preserved, one trailing newline, and floats as Python's `repr` writes them (`1.0`, `1e-05`).
+ * An integer and a float of the same value are two spellings (`1` and `1.0`): a document read by `parseJson` keeps
+ * which each number was; one read by `JSON.parse` does not, and its `1.0` is written as `1`.
  */
 export function canonicalJson(value: unknown, options: { allowFloats?: boolean } = {}): string {
 	return `${formatCanonical(value, 0, options.allowFloats ?? false)}\n`;
+}
+
+/** Whether some number in `value` may have been a float written without a fraction (`1.0`) that `JSON.parse` read as `1`. */
+function mayHaveLostFloats(value: unknown): boolean {
+	if (value === null || typeof value !== 'object') return false;
+	const members: unknown[] = Array.isArray(value) ? value : Object.values(value as Record<string, unknown>);
+	if (!readLosslessly(value) && members.some((member) => typeof member === 'number' && Number.isInteger(member))) {
+		return true;
+	}
+	return members.some(mayHaveLostFloats);
+}
+
+/** The members of an event its deterministic result is made of (`outputs_sha256.result`). */
+const RESULT_MEMBERS = [
+	'fused_verdict',
+	'ok',
+	'recommended_action',
+	'reason_codes',
+	'models',
+	'model_versions',
+	'unavailable_modalities'
+] as const;
+
+/** An event's deterministic result: what `outputs_sha256.result` is the SHA-256 of the canonical JSON of. */
+function eventResult(event: Record<string, unknown>): Record<string, unknown> {
+	const stated = (member: string, otherwise: unknown) => (member in event ? event[member] : otherwise);
+	const result: Record<string, unknown> = {
+		fused_verdict: stated('fused_verdict', null),
+		ok: stated('ok', null),
+		// An event that leaves recommended_action out states it as null, unavailable_modalities as an empty list.
+		recommended_action: stated('recommended_action', null),
+		reason_codes: stated('reason_codes', []),
+		models: stated('models', {}),
+		model_versions: stated('model_versions', {}),
+		unavailable_modalities: stated('unavailable_modalities', [])
+	};
+	carryNumberLiterals(event, result, RESULT_MEMBERS);
+	return result;
+}
+
+/**
+ * Compute `outputs_sha256.result` of an inference event: the SHA-256 of the canonical JSON of its `fused_verdict`, `ok`,
+ * `recommended_action`, `reason_codes`, `models`, `model_versions` and `unavailable_modalities`. Give the event as read
+ * by `parseJson` (or as its text): one read by `JSON.parse` has lost which of its numbers were floats such as `1.0`.
+ */
+export async function computeEventResultSha256(
+	event: InferenceEvent | Record<string, unknown> | string | Uint8Array | ArrayBuffer
+): Promise<string> {
+	const read = typeof event === 'string' || event instanceof Uint8Array || event instanceof ArrayBuffer ? parseJson(event) : event;
+	if (read === null || typeof read !== 'object' || Array.isArray(read)) {
+		throw new TypeError('An inference event is a JSON object.');
+	}
+	return sha256Bytes(textEncoder.encode(canonicalJson(eventResult(read as Record<string, unknown>), { allowFloats: true })));
 }
 
 function bytesToHex(bytes: Uint8Array): string {
@@ -157,13 +229,37 @@ export async function computeCustodyDigest(
 export interface VerifyCustodyOptions {
 	inputBytes?: Uint8Array | ArrayBuffer;
 	outputBytes?: Uint8Array | ArrayBuffer;
+	/** Output files by the name the receipt binds them under (`events_jsonl`, `redacted_pdf`, `sanitized_payload`, ...). */
 	outputs?: Record<string, Uint8Array | ArrayBuffer>;
 	packs?: Record<string, Uint8Array | ArrayBuffer>;
+	/**
+	 * The event whose deterministic result the receipt binds (`outputs_sha256.result`), where the document is a receipt
+	 * or a job: an event read by `parseJson`, or its text or bytes (a line of a job's `events.jsonl`). An event given as
+	 * the document itself is held to its own receipt without this.
+	 */
+	event?: InferenceEvent | Record<string, unknown> | string | Uint8Array | ArrayBuffer;
 }
 
-function extractReceipt(
-	receiptOrDoc: CustodyReceipt | InferenceEvent | BatchJob | Record<string, unknown>
-): Record<string, unknown> | null {
+type CustodyDocument = CustodyReceipt | InferenceEvent | BatchJob | Record<string, unknown>;
+
+function readDocument(document: CustodyDocument | string | Uint8Array | ArrayBuffer): unknown {
+	return typeof document === 'string' || document instanceof Uint8Array || document instanceof ArrayBuffer
+		? parseJson(document)
+		: document;
+}
+
+function isEvent(document: unknown): document is Record<string, unknown> {
+	return (
+		document !== null &&
+		typeof document === 'object' &&
+		!Array.isArray(document) &&
+		'custody' in document &&
+		'fused_verdict' in document &&
+		'reason_codes' in document
+	);
+}
+
+function extractReceipt(receiptOrDoc: unknown): Record<string, unknown> | null {
 	if (receiptOrDoc === null || typeof receiptOrDoc !== 'object' || Array.isArray(receiptOrDoc)) {
 		return null;
 	}
@@ -178,26 +274,50 @@ function extractReceipt(
 }
 
 /**
- * Verify a custody receipt's canonical SHA-256 digest, cross-member bindings,
- * signer metadata structure, and optional input/output/pack bytes offline.
+ * Verify a custody receipt's canonical SHA-256 digest, cross-member bindings, signer metadata structure, and optional
+ * input/output/pack bytes offline. The document is a receipt, an `InferenceEvent` or a `BatchJob`, as an object or as
+ * its JSON text or bytes. An event's deterministic result is held to `outputs_sha256.result` too (`checkedFiles.result`):
+ * the event's own, or `options.event` beside a receipt or a job.
+ *
+ * Hold an event as this SDK read it (every client call, `parseJson`) or as its text. An event read by `JSON.parse` has
+ * lost which of its numbers were floats written without a fraction (`1.0`), and its result digest cannot be taken
+ * again from it: where it holds such a number and the digest does not match, the result is listed in `unchecked`,
+ * never reported as matched.
  */
 export async function verifyCustodyDigest(
-	receiptOrDoc: CustodyReceipt | InferenceEvent | BatchJob | Record<string, unknown>,
+	receiptOrDoc: CustodyDocument | string | Uint8Array | ArrayBuffer,
 	options: VerifyCustodyOptions = {}
 ): Promise<CustodyVerification> {
-	const receipt = extractReceipt(receiptOrDoc);
+	let document: unknown;
+	let event: unknown;
+	try {
+		document = readDocument(receiptOrDoc);
+		event = options.event !== undefined ? readDocument(options.event) : isEvent(document) ? document : undefined;
+	} catch (cause) {
+		return {
+			ok: false,
+			computedDigest: null,
+			expectedDigest: null,
+			problems: [`The document is not JSON: ${cause instanceof Error ? cause.message : String(cause)}`],
+			checkedFiles: {},
+			unchecked: []
+		};
+	}
+	const receipt = extractReceipt(document);
 	if (!receipt) {
 		return {
 			ok: false,
 			computedDigest: null,
 			expectedDigest: null,
 			problems: ['Document does not contain a custody receipt.'],
-			checkedFiles: {}
+			checkedFiles: {},
+			unchecked: []
 		};
 	}
 
 	const problems: string[] = [];
 	const checkedFiles: Record<string, boolean> = {};
+	const unchecked: string[] = [];
 
 	let expectedDigest: string | null =
 		typeof receipt.digest_sha256 === 'string' && SHA256_RE.test(receipt.digest_sha256)
@@ -376,12 +496,46 @@ export async function verifyCustodyDigest(
 		}
 	}
 
+	const boundResult =
+		outputsMap !== null && typeof outputsMap === 'object' && !Array.isArray(outputsMap)
+			? (outputsMap as Record<string, unknown>).result
+			: undefined;
+	if (event !== undefined && boundResult !== undefined) {
+		if (event === null || typeof event !== 'object' || Array.isArray(event)) {
+			problems.push('The event to hold to outputs_sha256.result is not a JSON object.');
+		} else {
+			const result = eventResult(event as Record<string, unknown>);
+			let actual: string | null = null;
+			try {
+				actual = await sha256Bytes(textEncoder.encode(canonicalJson(result, { allowFloats: true })));
+			} catch (err) {
+				problems.push(`Could not canonicalize the event's result: ${err instanceof Error ? err.message : String(err)}`);
+			}
+			if (actual !== null) {
+				const matched = typeof boundResult === 'string' && timingSafeEqualAscii(actual, boundResult);
+				if (matched || !mayHaveLostFloats(result)) {
+					checkedFiles.result = matched;
+					if (!matched) {
+						problems.push(
+							`Event deterministic result SHA-256 mismatch: expected ${String(boundResult)}, computed ${actual}.`
+						);
+					}
+				} else {
+					unchecked.push(
+						'result: the event was read without its number literals (JSON.parse reads 1.0 as 1), so its result digest cannot be taken again; read it with parseJson() or pass its text.'
+					);
+				}
+			}
+		}
+	}
+
 	return {
 		ok: problems.length === 0,
 		computedDigest,
 		expectedDigest,
 		problems,
-		checkedFiles
+		checkedFiles,
+		unchecked
 	};
 }
 

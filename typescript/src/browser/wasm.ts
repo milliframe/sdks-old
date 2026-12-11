@@ -6,6 +6,7 @@
  */
 
 import { LocalRuntimeError, ValidationError } from '../errors.js';
+import { parseJson } from '../json.js';
 import type { AnalysisMode, DeliveryMode, InferenceEvent, LocalAnalyzeAdapter, ModelOptionsMap } from '../types.js';
 import { sha256Bytes, toUint8Array } from '../verification.js';
 
@@ -83,7 +84,7 @@ function defaultHostname(): string | null {
 function parseJsonObject(raw: string, label: string): Record<string, unknown> {
 	let parsed: unknown;
 	try {
-		parsed = JSON.parse(raw);
+		parsed = parseJson(raw);
 	} catch (cause) {
 		throw new LocalRuntimeError(`WASM ${label} returned invalid JSON.`, { cause });
 	}

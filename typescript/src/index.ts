@@ -68,11 +68,14 @@ export {
 
 export { MilliframeClient, status } from './client.js';
 
+export { MAX_JSON_DEPTH, parseJson } from './json.js';
+
 export {
 	CUSTODY_SCHEMA,
 	DIGEST_MEMBERS,
 	canonicalJson,
 	computeCustodyDigest,
+	computeEventResultSha256,
 	computeParamsSha256,
 	sha256Bytes,
 	verifyCustodyDigest,
