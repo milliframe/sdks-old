@@ -1,0 +1,48 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "llama-index-postprocessor-milliframe"
+version = "0.1.0"
+description = "LlamaIndex node postprocessor and ingestion transform that check passages and their source files with Milliframe before a model reads them."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "Milliframe" }]
+keywords = ["llama-index", "llamaindex", "prompt-injection", "rag", "pdf", "postprocessor", "milliframe"]
+classifiers = [
+	"Development Status :: 3 - Alpha",
+	"Intended Audience :: Developers",
+	"Programming Language :: Python :: 3",
+	"Programming Language :: Python :: 3.10",
+	"Programming Language :: Python :: 3.11",
+	"Programming Language :: Python :: 3.12",
+	"Programming Language :: Python :: 3.13",
+	"Topic :: Security",
+]
+dependencies = [
+	"milliframe-guard>=0.1.0,<0.2",
+	"llama-index-core>=0.14,<0.15",
+]
+
+[project.urls]
+Homepage = "https://milliframe.com"
+Documentation = "https://milliframe.com/docs"
+Repository = "https://github.com/milliframe/sdks"
+Issues = "https://github.com/milliframe/sdks/issues"
+
+[tool.llamahub]
+contains_example = false
+import_path = "llama_index.postprocessor.milliframe"
+
+[tool.llamahub.class_authors]
+MilliframeNodePostprocessor = "milliframe"
+MilliframeIngestionGuard = "milliframe"
+
+[tool.hatch.build.targets.wheel]
+packages = ["llama_index"]
+
+[tool.hatch.build.targets.sdist]
+include = ["llama_index", "tests", "README.md", "LICENSE", "pyproject.toml"]

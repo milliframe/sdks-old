@@ -1,0 +1,43 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "langchain-milliframe"
+version = "0.1.0"
+description = "LangChain tools, agent middleware and a document transformer that check PDFs, Office files and tool results with Milliframe before a model reads them."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "Milliframe" }]
+keywords = ["langchain", "prompt-injection", "pdf", "rag", "agents", "middleware", "redaction", "milliframe"]
+classifiers = [
+	"Development Status :: 3 - Alpha",
+	"Intended Audience :: Developers",
+	"Programming Language :: Python :: 3",
+	"Programming Language :: Python :: 3.10",
+	"Programming Language :: Python :: 3.11",
+	"Programming Language :: Python :: 3.12",
+	"Programming Language :: Python :: 3.13",
+	"Topic :: Security",
+]
+dependencies = [
+	"milliframe-guard>=0.1.0,<0.2",
+	"langchain-core>=1.0,<2",
+]
+
+[project.optional-dependencies]
+agents = ["langchain>=1.0,<2"]
+
+[project.urls]
+Homepage = "https://milliframe.com"
+Documentation = "https://milliframe.com/docs"
+Repository = "https://github.com/milliframe/sdks"
+Issues = "https://github.com/milliframe/sdks/issues"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/langchain_milliframe"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src", "tests", "README.md", "LICENSE", "pyproject.toml"]

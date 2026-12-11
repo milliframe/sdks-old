@@ -1,0 +1,55 @@
+{
+	"$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+	"name": "io.github.milliframe/milliframe-mcp",
+	"title": "Milliframe",
+	"description": "Checks PDFs, Office files and agent payloads for hidden text and injected prompts. Redacts PDFs.",
+	"version": "0.1.0",
+	"websiteUrl": "https://milliframe.com/docs?ref=mcp_registry",
+	"repository": {
+		"url": "https://github.com/milliframe/sdks",
+		"source": "github",
+		"subfolder": "integrations/mcp"
+	},
+	"packages": [
+		{
+			"registryType": "pypi",
+			"registryBaseUrl": "https://pypi.org",
+			"identifier": "milliframe-mcp",
+			"version": "0.1.0",
+			"runtimeHint": "uvx",
+			"transport": {
+				"type": "stdio"
+			},
+			"environmentVariables": [
+				{
+					"name": "MILLIFRAME_UNIX_SOCKET",
+					"description": "Socket of your own Milliframe server (mf-server --unix). Files stay on this machine.",
+					"isRequired": false,
+					"isSecret": false,
+					"format": "filepath"
+				},
+				{
+					"name": "MILLIFRAME_SERVER_URL",
+					"description": "Address of your own Milliframe server, such as http://127.0.0.1:8080.",
+					"isRequired": false,
+					"isSecret": false,
+					"format": "string"
+				},
+				{
+					"name": "MILLIFRAME_API_KEY",
+					"description": "API key for the Milliframe Cloud API. The free Sandbox has 200 document scans a month.",
+					"isRequired": false,
+					"isSecret": true,
+					"format": "string"
+				},
+				{
+					"name": "MILLIFRAME_ALLOWED_DIRS",
+					"description": "Folders the tools may read and write, separated by ':'. Unset: any file of the kind a tool checks.",
+					"isRequired": false,
+					"isSecret": false,
+					"format": "string"
+				}
+			]
+		}
+	]
+}

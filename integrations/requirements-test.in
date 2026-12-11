@@ -1,0 +1,9 @@
+# What the integrations' tests run against: the frameworks they plug into, the official MCP client (to hold
+# milliframe-mcp to another implementation of the protocol), and a JSON Schema validator (to hold every tool's
+# answer to the outputSchema it declares). Compiled with hashes into requirements-test.txt by `make integrations-lock`.
+langchain-core>=1.0,<2
+langchain>=1.0,<2
+llama-index-core>=0.14,<0.15
+openai-agents>=0.22.1,<1
+mcp>=2.2,<3
+jsonschema>=4.23,<5

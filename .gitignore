@@ -7,7 +7,11 @@ python/dist/
 # Node
 node_modules/
 typescript/dist/
+integrations/agent-frameworks/vercel-ai-sdk/dist/
 *.tgz
+
+# Lane reports and their checksums (never part of the public tree)
+/out/
 
 # OS
 .DS_Store

@@ -9,16 +9,17 @@ Both packages ship with **zero core runtime dependencies** and share one interfa
 - **Local `Nano` & browser WebAssembly** — pluggable local Python execution (`milliframe[local]` optional extras or local CLI) and zero-upload browser execution (`milliframe/browser` WebAssembly, SHA-256 verified OPFS cache, and Web Worker RPC).
 
 ```text
-python/        Python package (`milliframe` on PyPI, 0.1.0, zero core deps)
-typescript/    JavaScript/TypeScript package (`milliframe` on npm, 0.1.0, ESM + CJS, zero core deps)
+python/        Python package (`milliframe` on PyPI, 0.1.1, zero core deps)
+typescript/    JavaScript/TypeScript package (`milliframe` on npm, 0.1.1, ESM + CJS, zero core deps)
+integrations/  MCP server, LangChain, LlamaIndex, OpenAI Agents and Vercel AI SDK packages over the SDKs
 ```
 
-## Python quickstart (`0.1.0`)
+## Python quickstart (`0.1.1`)
 
 ```sh
-pip install "milliframe>=0.1.0"
+pip install "milliframe>=0.1.1"
 # Optional local Nano helpers:
-# pip install "milliframe[local]>=0.1.0"
+# pip install "milliframe[local]>=0.1.1"
 ```
 
 ```python
@@ -49,7 +50,7 @@ check = verify_custody_digest(event, input_file="invoice.pdf")
 assert check.ok
 ```
 
-## JavaScript / TypeScript quickstart (`0.1.0`)
+## JavaScript / TypeScript quickstart (`0.1.1`)
 
 Works in Node 18+ (ESM and CommonJS) with zero runtime dependencies. In a browser, `status()` and the `milliframe/browser` WebAssembly runtime work; the Cloud calls carry an API key and are for a server:
 
@@ -112,6 +113,10 @@ Then `Client.from_local_server(unix_socket="mf-sock/mf.sock")` (Python) or `Mill
 - **Long transfers and retries:** `timeout` (`timeoutMs`) is how long a request may wait for its answer, never the cap of a whole upload or download. An `idempotency_key` covers one request: with a local file every run uploads anew, so to make a retry safe upload once (`upload_file` / `uploadBytes`) and submit its `source_uri` with the key.
 - **Typed error hierarchy:** Dedicated subclasses (`AuthenticationError`, `PaymentRequiredError`, `PermissionDeniedError`, `NotFoundError`, `ConflictError`, `ValidationError`, `RateLimitError`, `ServiceUnavailableError`, `ApiError`, `JobTimeoutError`, `LocalRuntimeError`, `VerificationError`) all inheriting from `MilliframeError`. While the hosted API is not open, every call answers `ServiceUnavailableError` with `code` `not_open` at once, as `status()` says.
 - **Chain-of-custody & webhook verification:** Pure-stdlib Python and WebCrypto TypeScript helpers validate canonical SHA-256 custody digests (`verify_custody_digest` / `verifyCustodyDigest`) and `X-Milliframe-Signature` HMAC webhooks (`verify_webhook_signature` / `verifyWebhookSignature`).
+
+## Integrations
+
+[integrations/](integrations) checks documents and tool output before a model reads them, in the tools agents already run: an MCP server (`uvx milliframe-mcp`), LangChain middleware and tools, LlamaIndex postprocessors, OpenAI Agents guardrails and a Vercel AI SDK wrapper. Each runs on the Cloud API or on your own server, and `make integrations-test` runs their tests with no network.
 
 ## Enterprise licensing & custom rules
 

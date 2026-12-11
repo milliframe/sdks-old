@@ -1,7 +1,14 @@
 # Milliframe SDKs. `make check` runs all verification gates.
-.PHONY: python-test ts-test license-check public-check readme-check root-check secrets check
+.PHONY: python-test ts-test integrations-venv integrations-test integrations-lock license-check public-check readme-check root-check secrets check
 
 PYTHON ?= python3
+UV ?= uv
+# The integrations' tests run in an environment of their own, built from hash-pinned requirements.
+INTEGRATIONS_VENV := integrations/.venv
+INTEGRATIONS_PYTHON := $(CURDIR)/$(INTEGRATIONS_VENV)/bin/python
+INTEGRATIONS_PATH := $(CURDIR)/python/src:$(CURDIR)/integrations/guard/src:$(CURDIR)/integrations/mcp/src:$(CURDIR)/integrations/langchain/src:$(CURDIR)/integrations/llamaindex
+# Any request that is not to this machine goes to a proxy that is not there: a test that reached a network would fail.
+OFFLINE := HTTP_PROXY=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9 http_proxy=http://127.0.0.1:9 https_proxy=http://127.0.0.1:9 NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost OPENAI_AGENTS_DISABLE_TRACING=1
 GITLEAKS ?= $(firstword $(wildcard $(shell command -v gitleaks 2>/dev/null) $(HOME)/.local/bin/gitleaks /opt/homebrew/bin/gitleaks /usr/local/bin/gitleaks /usr/bin/gitleaks))
 HOST_PLATFORM := $(shell uname -s | tr '[:lower:]' '[:upper:]')_$(shell uname -m | tr '[:lower:]' '[:upper:]')
 GITLEAKS_VERSION := 8.30.1
@@ -16,6 +23,24 @@ python-test:
 
 ts-test:
 	cd typescript && npm test
+
+integrations-venv: $(INTEGRATIONS_VENV)/.installed
+
+$(INTEGRATIONS_VENV)/.installed: integrations/requirements-test.txt
+	@command -v $(UV) >/dev/null 2>&1 || { echo "integrations: uv is needed to build the test environment (https://docs.astral.sh/uv/)"; exit 1; }
+	$(UV) venv -q --allow-existing --python 3.13 $(INTEGRATIONS_VENV)
+	VIRTUAL_ENV=$(CURDIR)/$(INTEGRATIONS_VENV) $(UV) pip install -q --require-hashes -r integrations/requirements-test.txt
+	@touch $@
+
+integrations-test: integrations-venv
+	@for package in guard mcp langchain llamaindex; do \
+		echo "integrations/$$package"; \
+		( cd integrations/$$package && $(OFFLINE) PYTHONPATH=$(INTEGRATIONS_PATH) $(INTEGRATIONS_PYTHON) -W error::ResourceWarning -m unittest discover -s tests ) || exit 1; \
+	done
+	cd integrations/agent-frameworks/vercel-ai-sdk && npm ci --no-audit --no-fund --silent && $(OFFLINE) MILLIFRAME_TEST_PYTHON=$(INTEGRATIONS_PYTHON) npm test
+
+integrations-lock:
+	cd integrations && $(UV) pip compile requirements-test.in --universal --generate-hashes --python-version 3.13 -o requirements-test.txt
 
 license-check:
 	@$(PYTHON) -c 'import importlib.metadata, json, re, sys, tomllib; \
@@ -42,14 +67,17 @@ license-check:
 	errs += [f"typescript lock {p or root_lbl}: disallowed license {info[lic_key]!r}" for p, info in sorted(pkgs.items()) if isinstance(info.get(lic_key), str) and banned.search(info[lic_key])]; \
 	print("FAIL: license-check:\n  " + "\n  ".join(errs), file=sys.stderr) if errs else print(f"license-check ok (Apache-2.0 parity; {len(dep_names)} Python deps, {len(pkgs)} npm lock entries, 0 GPL/AGPL)"); \
 	sys.exit(1 if errs else 0)'
+	@$(MAKE) --no-print-directory integrations-venv
+	@$(INTEGRATIONS_PYTHON) integrations/license_check.py
 
 public-check:
 	@test -f LICENSE || { echo "FAIL: missing root LICENSE"; exit 1; }
 	@test ! -f AGENTS.md || { echo "FAIL: public repository must not contain AGENTS.md"; exit 1; }
 	@$(PYTHON) -c 'import sys; from pathlib import Path; \
-	targets = [Path("README.md"), Path("python/README.md"), Path("typescript/README.md")]; \
+	skip = {"node_modules", ".venv", "dist"}; \
+	targets = [Path("README.md"), Path("python/README.md"), Path("typescript/README.md")] + sorted(p for p in Path("integrations").rglob("*.md") if not skip & set(p.parts)); \
 	hits = [f"{p}:{i}: {line.strip()}" for p in targets for i, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1) if "../" in line]; \
-	print("FAIL: relative ../ reference in public README:\n  " + "\n  ".join(hits), file=sys.stderr) if hits else print("public README check ok (zero ../ refs)"); \
+	print("FAIL: relative ../ reference in public README:\n  " + "\n  ".join(hits), file=sys.stderr) if hits else print(f"public README check ok ({len(targets)} READMEs, zero ../ refs)"); \
 	sys.exit(1 if hits else 0)'
 
 readme-check:
@@ -78,4 +106,4 @@ secrets:
 	mkdir "$$tmp/files"; git archive "$$tree" | tar -x -C "$$tmp/files"; \
 	"$(GITLEAKS)" dir "$$tmp/files" --redact --no-banner --exit-code 1
 
-check: python-test ts-test license-check public-check readme-check root-check secrets
+check: python-test ts-test integrations-test license-check public-check readme-check root-check secrets

@@ -1,0 +1,53 @@
+{
+	"name": "milliframe-ai-sdk",
+	"version": "0.1.0",
+	"description": "Run every tool result of a Vercel AI SDK agent through Milliframe before the model reads it: hidden Unicode tags, HTML comments, terminal escapes and remote image markup taken out.",
+	"license": "Apache-2.0",
+	"homepage": "https://milliframe.com",
+	"repository": {
+		"type": "git",
+		"url": "https://github.com/milliframe/sdks.git",
+		"directory": "integrations/agent-frameworks/vercel-ai-sdk"
+	},
+	"bugs": {
+		"url": "https://github.com/milliframe/sdks/issues"
+	},
+	"keywords": [
+		"ai-sdk",
+		"vercel-ai",
+		"mcp",
+		"prompt-injection",
+		"guardrail",
+		"agents",
+		"milliframe"
+	],
+	"type": "module",
+	"main": "./dist/index.js",
+	"types": "./dist/index.d.ts",
+	"exports": {
+		".": {
+			"types": "./dist/index.d.ts",
+			"default": "./dist/index.js"
+		}
+	},
+	"files": [
+		"dist",
+		"README.md",
+		"LICENSE"
+	],
+	"sideEffects": false,
+	"engines": {
+		"node": ">=18"
+	},
+	"scripts": {
+		"build": "node --input-type=module -e \"import { rmSync } from 'node:fs'; rmSync('dist', { recursive: true, force: true });\" && tsc -p tsconfig.json",
+		"test": "npm run build && node --test \"test/*.test.mjs\"",
+		"prepublishOnly": "npm test"
+	},
+	"dependencies": {
+		"milliframe": "^0.1.1"
+	},
+	"devDependencies": {
+		"typescript": "^6.0.3"
+	}
+}
