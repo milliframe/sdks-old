@@ -9,9 +9,11 @@ import {
 	RateLimitError,
 	ServiceUnavailableError,
 	ValidationError,
+	VerificationError,
 	apiErrorFromResponse
 } from './errors.js';
 import {
+	type Analysis,
 	type AnalyzeOptions,
 	type AnalyzeResult,
 	type BatchJob,
@@ -24,6 +26,8 @@ import {
 	type InferenceEvent,
 	type LocalAnalyzeAdapter,
 	type MediaKind,
+	type Payload,
+	type PayloadOption,
 	type Status,
 	type StatusOptions,
 	type StatusResult,
@@ -36,8 +40,9 @@ import {
 	validateOutput
 } from './types.js';
 import { parseJson } from './json.js';
+import { type FormPart, MultipartError, formDataBoundary, readFormData } from './multipart.js';
 import { unixSocketFetch } from './unix.js';
-import { sha256Bytes, toArrayBuffer } from './verification.js';
+import { sha256Bytes, toArrayBuffer, verifyCustodyDigest } from './verification.js';
 import { BASE_URL, LOCAL_SERVER_URL } from './version.js';
 
 const RETRYABLE_STATUSES = new Set([429, 502, 503, 504]);
@@ -131,6 +136,86 @@ async function normalizeBytes(input: Uint8Array | ArrayBuffer | Blob): Promise<U
 
 function sleepMs(ms: number): Promise<void> {
 	return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * What a self-hosted server is asked for when the payload is wanted too: the answer in parts, which a server from
+ * before payload delivery does not make; its JSON answer is then held to the same record, and refused where the event
+ * binds a payload it did not hand back.
+ */
+const PARTS_ACCEPT = 'multipart/form-data, application/json;q=0.9';
+
+/** A payload as a server handed it back, before it is held to the event. */
+interface HandedBack {
+	name: string;
+	filename: string | null;
+	contentType: string | null;
+	bytes: Uint8Array;
+}
+
+/**
+ * The event and the payload `source` handed back, held to the event's own custody record. The record must bind the
+ * event's result and the input that was sent, and its digest must be the one of what it binds. A payload must be the
+ * one the record binds, by name and by SHA-256; a record that binds a payload nobody handed back, or two, is refused.
+ * Throws `VerificationError` with every reason; nothing that fails is returned.
+ */
+async function heldToCustody(eventValue: unknown, handed: HandedBack | null, input: Uint8Array, source: string): Promise<Analysis> {
+	if (eventValue === null || typeof eventValue !== 'object' || Array.isArray(eventValue)) {
+		throw new MilliframeError(`${source} did not answer with an event.`);
+	}
+	const event = eventValue as Record<string, unknown>;
+	const custody = event.custody;
+	const outputs =
+		custody !== null && typeof custody === 'object' && !Array.isArray(custody)
+			? (custody as Record<string, unknown>).outputs_sha256
+			: undefined;
+	if (outputs === null || typeof outputs !== 'object' || Array.isArray(outputs) || !('result' in outputs)) {
+		throw new VerificationError(`${source} answered with an event whose custody record binds no result: nothing vouches for it.`, {
+			problems: ['custody.outputs_sha256.result is missing']
+		});
+	}
+	const bound = Object.entries(outputs as Record<string, unknown>).filter(([name]) => name !== 'result');
+	if (bound.length > 1) {
+		const names = bound.map(([name]) => name).sort();
+		throw new VerificationError(`The event binds ${bound.length} payloads (${names.join(', ')}): a run hands on one.`, {
+			problems: names.map((name) => `outputs_sha256.${name} is one of several payloads bound`)
+		});
+	}
+	if (handed === null && bound.length === 1) {
+		const [missing] = bound[0];
+		throw new VerificationError(
+			`The event binds a payload (${missing}) that ${source} did not hand back. A server from before payload delivery ` +
+				'answers with the event alone: run a newer engine image to have it handed back.',
+			{ problems: [`outputs_sha256.${missing} is bound and was not handed back`] }
+		);
+	}
+	if (handed !== null && (bound.length === 0 || bound[0][0] !== handed.name)) {
+		throw new VerificationError(`${source} handed back a payload (${handed.name}) that the event binds nothing under.`, {
+			problems: [`outputs_sha256.${handed.name} is not bound`]
+		});
+	}
+	const check = await verifyCustodyDigest(event, {
+		inputBytes: input,
+		...(handed !== null ? { outputs: { [handed.name]: handed.bytes } } : {})
+	});
+	const held = ['input', 'result', ...(handed !== null ? [`output:${handed.name}`] : [])];
+	const unheld = held.filter((key) => !(key in check.checkedFiles)).map((key) => `${key} was not checked`);
+	if (!check.ok || unheld.length > 0 || (check.unchecked ?? []).length > 0) {
+		throw new VerificationError(`The answer of ${source} does not hold to its own custody record.`, {
+			problems: [...check.problems, ...unheld, ...(check.unchecked ?? [])]
+		});
+	}
+	const payload: Payload | null =
+		handed === null
+			? null
+			: {
+					name: handed.name,
+					filename: handed.filename,
+					contentType: handed.contentType ?? 'application/octet-stream',
+					sha256: String(bound[0][1]),
+					bytes: handed.bytes
+				};
+	return { event: event as unknown as InferenceEvent, payload };
 }
 
 function isTerminalStatus(state: string): boolean {
@@ -835,10 +920,24 @@ export class MilliframeClient<R extends ClientRuntime = 'cloud'> {
 	 * - `self_hosted`: posts raw bytes to `POST /v1/analyze` (`InferenceEvent`).
 	 * - `cloud`: uploads local bytes (if needed), submits `POST /v1/analyze` (`BatchJob`),
 	 *   and optionally polls to completion when `wait: true`.
+	 *
+	 * `payload: true` (a self-hosted server) answers with an `Analysis`: the event, and what a pack handed on in place
+	 * of the input (doc-redact's redacted PDF, agent-payload-cdr's sanitized message) as a `Payload`, or `null` where
+	 * the event binds none. Before it is returned, the payload's SHA-256 is held to `custody.outputs_sha256.<name>`,
+	 * the event to its own result digest and custody digest, and the input to `input_sha256`; anything that does not
+	 * hold throws `VerificationError`. On a self-hosted server `output` is not sent: the server answers with the event,
+	 * and with the payload as well under `payload: true`.
 	 */
-	async analyze(options: AnalyzeOptions): Promise<AnalyzeResult<R>> {
+	analyze(options: AnalyzeOptions & { payload: true }): Promise<Analysis>;
+	analyze(options: AnalyzeOptions & { payload?: false }): Promise<AnalyzeResult<R>>;
+	analyze(options: AnalyzeOptions & PayloadOption): Promise<AnalyzeResult<R> | Analysis>;
+	async analyze(options: AnalyzeOptions & PayloadOption): Promise<AnalyzeResult<R> | Analysis> {
 		const mode = validateMode(options.mode ?? 'enforce');
 		validateOutput(options.output ?? 'both');
+		if (options.payload !== undefined && typeof options.payload !== 'boolean') {
+			throw new ValidationError('payload must be true or false.', { code: 'invalid_request' });
+		}
+		const payload = options.payload === true;
 
 		if (this.runtime === 'browser_wasm') {
 			if (!this.localAdapter) {
@@ -848,6 +947,12 @@ export class MilliframeClient<R extends ClientRuntime = 'cloud'> {
 			}
 			if (options.data === undefined) {
 				throw new ValidationError("'data' is required for browser_wasm analysis.", { code: 'invalid_request' });
+			}
+			if (payload) {
+				throw new ValidationError(
+					'payload: true is for a self-hosted server; a browser pack answers with its event alone here.',
+					{ code: 'invalid_request' }
+				);
 			}
 			const bytes = await normalizeBytes(options.data);
 			const modelSpec =
@@ -900,16 +1005,26 @@ export class MilliframeClient<R extends ClientRuntime = 'cloud'> {
 			}
 			const contentType = options.contentType ?? guessContentType(options.filename) ?? 'application/octet-stream';
 
-			const payload = await this.requestJson('POST', `/v1/analyze${query}`, {
+			if (payload) {
+				return this.analyzeInParts(`/v1/analyze${query}`, bytes, contentType, extraHeaders);
+			}
+			const answer = await this.requestJson('POST', `/v1/analyze${query}`, {
 				rawBody: bytes,
 				authenticated: false,
 				contentType,
 				extraHeaders: Object.keys(extraHeaders).length > 0 ? extraHeaders : undefined,
 				retryable: false
 			});
-			return payload as AnalyzeResult<R>;
+			return answer as AnalyzeResult<R>;
 		}
 
+		if (payload) {
+			throw new ValidationError(
+				'payload: true is for a self-hosted server. A Cloud job hands its payload on as an output of the job: ' +
+					"downloadOutput(job, { artifact: 'redacted_pdf' }) fetches it and checks its digest.",
+				{ code: 'invalid_request' }
+			);
+		}
 		if (mode !== 'enforce' || options.sessionId !== undefined) {
 			// The Cloud API takes neither (it answers 422 to both): said here, never dropped in silence.
 			throw new ValidationError('mode and sessionId are settings of a self-hosted server; the Cloud API has neither.', {
@@ -924,5 +1039,59 @@ export class MilliframeClient<R extends ClientRuntime = 'cloud'> {
 			})) as AnalyzeResult<R>;
 		}
 		return job as AnalyzeResult<R>;
+	}
+
+	/** `POST /v1/analyze` asking for the answer in parts: the event, and the payload a pack handed on. */
+	private async analyzeInParts(path: string, input: Uint8Array, contentType: string, extraHeaders: Record<string, string>): Promise<Analysis> {
+		const url = this.baseUrl + path;
+		const headers = this.buildHeaders({
+			contentType,
+			accept: PARTS_ACCEPT,
+			extra: Object.keys(extraHeaders).length > 0 ? extraHeaders : undefined
+		});
+		const response = await this.requestRaw('POST', url, { body: toArrayBuffer(input), headers, retryable: false });
+		const body = new Uint8Array(await response.arrayBuffer());
+		let parts: FormPart[] | null;
+		try {
+			const boundary = formDataBoundary(response.headers.get('content-type'));
+			parts = boundary === null ? null : readFormData(body, boundary);
+		} catch (cause) {
+			if (!(cause instanceof MultipartError)) throw cause;
+			throw new MilliframeError(`${url} did not answer with a readable answer in parts: ${cause.message}`, { cause });
+		}
+		if (parts === null) {
+			// In JSON: a server from before answers in parts. Its event is held to the same record, and refused where it
+			// binds a payload it did not hand back.
+			let eventValue: unknown;
+			try {
+				eventValue = parseJson(body);
+			} catch (cause) {
+				throw new MilliframeError(`${url} did not answer with valid JSON.`, { cause });
+			}
+			return heldToCustody(eventValue, null, input, url);
+		}
+		const events = parts.filter((part) => part.name === 'event');
+		if (events.length !== 1 || events[0].filename !== null) {
+			throw new MilliframeError(`${url} answered in parts without its one event part.`);
+		}
+		const [eventPart] = events;
+		if ((eventPart.contentType ?? '').split(';', 1)[0].trim().toLowerCase() !== 'application/json') {
+			throw new MilliframeError(`${url} answered with an event part that is not JSON (${eventPart.contentType}).`);
+		}
+		let eventValue: unknown;
+		try {
+			// Read with every number literal kept, so that the event's result digest can be taken again from it.
+			eventValue = parseJson(eventPart.bytes);
+		} catch (cause) {
+			throw new MilliframeError(`${url} answered with an event part that is not valid JSON.`, { cause });
+		}
+		const others = parts.filter((part) => part !== eventPart);
+		if (others.length > 1) {
+			throw new VerificationError(
+				`${url} handed back ${others.length} payloads (${others.map((part) => part.name).join(', ')}): a run hands on one.`,
+				{ problems: others.map((part) => `${part.name} is one of several payloads handed back`) }
+			);
+		}
+		return heldToCustody(eventValue, others[0] ?? null, input, url);
 	}
 }

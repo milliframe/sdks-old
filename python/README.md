@@ -74,6 +74,19 @@ event = local.analyze(
 print(event.ok, event.fused_verdict, [c.code for c in event.reason_codes])
 ```
 
+Two packs hand back a file in place of yours. doc-redact gives the redacted PDF, and agent-payload-cdr gives the message with its hidden text taken out. Ask for it with `payload=True`:
+
+```python
+from pathlib import Path
+
+result = local.analyze(file="contract.pdf", model="doc-redact", payload=True)
+print(result.event.fused_verdict)
+if result.payload is not None:
+    Path("contract.redacted.pdf").write_bytes(result.payload.data)
+```
+
+The server sends the file beside the event. Before `analyze` returns, the client checks the file's SHA-256 against the digest in the event's custody record, the event against its own digests, and your input against `input_sha256`. If anything differs it raises `VerificationError` and returns nothing. A pack that answers in JSON alone gives `result.payload is None`. `SubprocessMfBackend` does the same with the local CLI. On the Cloud API the file is an output of the job, fetched with `cloud.download_output(job, artifact="redacted_pdf")`.
+
 With `--listen 127.0.0.1:8080` in place of `--unix`, use `Client.from_local_server("http://127.0.0.1:8080")` from a container that joins the server's network (`docker run --rm --network=container:mf ...`): a `--network=none` container publishes no port.
 
 ### Local `Nano` / CLI execution
@@ -133,6 +146,7 @@ Every exception inherits from `milliframe.MilliframeError`:
 - `ApiError` (all HTTP errors including `5xx`, with `.status_code`, `.code`, `.reasons`, `.body`)
 - `JobTimeoutError` (polling timeout in `wait_for_job`)
 - `LocalRuntimeError` (missing local CLI, weights, or optional `milliframe[local]` extras)
+- `VerificationError` (an answer that does not match its own custody record, raised by `analyze(..., payload=True)` in place of a result; `.problems` lists each mismatch)
 
 ## Enterprise licensing & custom rules
 

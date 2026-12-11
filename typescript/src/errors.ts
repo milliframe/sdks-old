@@ -122,6 +122,22 @@ export class JobTimeoutError extends MilliframeError {
 	}
 }
 
+/**
+ * Raised when an answer does not hold to its own custody record, and never returned. `analyze({ payload: true })`
+ * throws it for a payload whose SHA-256 is not the one the event binds, a payload the event binds and the server did
+ * not hand back, a part the event binds nothing under, an event whose own digests do not hold, or an event about other
+ * bytes than the input sent. `problems` lists every reason.
+ */
+export class VerificationError extends MilliframeError {
+	readonly problems: readonly string[];
+
+	constructor(message: string, options: { cause?: unknown; problems?: readonly string[] } = {}) {
+		super(message, options.cause !== undefined ? { cause: options.cause } : undefined);
+		this.name = 'VerificationError';
+		this.problems = options.problems ? [...options.problems] : [];
+	}
+}
+
 function parseRetryAfter(headers?: Headers): number | undefined {
 	if (!headers) return undefined;
 	const raw = headers.get('retry-after')?.trim();

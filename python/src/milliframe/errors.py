@@ -100,6 +100,20 @@ class JobTimeoutError(MilliframeError):
     """Raised when polling a batch job exceeds the caller's timeout."""
 
 
+class VerificationError(MilliframeError):
+    """Raised when an answer does not hold to its own custody record, and is never returned.
+
+    ``analyze(..., payload=True)`` raises it for a payload whose SHA-256 is not the one the event binds, a payload the
+    event binds and the runtime did not hand back, a part the event binds nothing under, an event whose own digests do
+    not hold, or an event about other bytes than the input sent. ``problems`` lists every reason.
+    """
+
+    def __init__(self, message: str, *, problems: Sequence[str] = ()) -> None:
+        super().__init__(message)
+        self.message = message
+        self.problems: tuple[str, ...] = tuple(problems)
+
+
 def _parse_retry_after(headers: Mapping[str, str] | None) -> float | None:
     if not headers:
         return None

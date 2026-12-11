@@ -14,8 +14,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence
+from typing import Any, Callable, Iterable, Iterator, Literal, Mapping, NamedTuple, Sequence, overload
 
+from ._multipart import MultipartError, form_data_boundary, read_form_data
 from ._version import BASE_URL, LOCAL_SERVER_URL, USER_AGENT
 from .errors import (
     ApiError,
@@ -26,13 +27,16 @@ from .errors import (
     RateLimitError,
     ServiceUnavailableError,
     ValidationError,
+    VerificationError,
     api_error_from_response,
 )
 from .local import LocalNanoBackend, OnnxNanoBackend
 from .types import (
+    Analysis,
     BatchJob,
     CustodyReceipt,
     InferenceEvent,
+    Payload,
     Status,
     UploadTarget,
     normalize_models,
@@ -40,7 +44,7 @@ from .types import (
     validate_mode,
     validate_output,
 )
-from .verification import sha256_bytes
+from .verification import RESULT_OUTPUT_KEY, sha256_bytes, verify_custody_digest
 
 _VALID_RUNTIMES = ("cloud", "self_hosted", "local_nano")
 _RETRYABLE_STATUS_CODES = (429, 502, 503, 504)
@@ -90,6 +94,96 @@ def _guess_content_type(filename: str | None) -> str | None:
         return None
     guessed, _ = mimetypes.guess_type(filename)
     return guessed
+
+
+#: What a self-hosted server is asked for when the payload is wanted too: the answer in parts, which a server from
+#: before payload delivery does not make; its JSON answer is then held to the same record, and refused where the event
+#: binds a payload it did not hand back.
+_PARTS_ACCEPT = "multipart/form-data, application/json;q=0.9"
+
+
+class _HandedBack(NamedTuple):
+    """A payload as a runtime handed it back, before it is held to the event: the name the runtime gave it (``None``
+    where it names none: the CLI writes a file), its file name and media type where stated, its bytes."""
+
+    name: str | None
+    filename: str | None
+    content_type: str | None
+    data: bytes
+
+
+def _held_to_custody(event_raw: Any, handed: _HandedBack | None, input_bytes: bytes, *, source: str) -> Analysis:
+    """The event and the payload ``source`` handed back, held to the event's own custody record.
+
+    The record must bind the event's result and the input that was sent, and its digest must be the one of what it
+    binds. A payload must be the one record binds, by name and by SHA-256; a record that binds a payload nobody handed
+    back, or two, is refused. Raises :class:`VerificationError` with every reason; nothing that fails is returned.
+    """
+    if not isinstance(event_raw, Mapping):
+        raise MilliframeError(f"{source} did not answer with an event.")
+    try:
+        event = InferenceEvent.from_dict(event_raw)
+    except (KeyError, TypeError, ValueError) as err:
+        raise MilliframeError(f"{source} answered with an event this SDK cannot read.") from err
+    custody = event_raw.get("custody")
+    outputs = custody.get("outputs_sha256") if isinstance(custody, Mapping) else None
+    if not isinstance(outputs, Mapping) or RESULT_OUTPUT_KEY not in outputs:
+        raise VerificationError(
+            f"{source} answered with an event whose custody record binds no result: nothing vouches for it.",
+            problems=("custody.outputs_sha256.result is missing",),
+        )
+    bound = {str(name): digest for name, digest in outputs.items() if name != RESULT_OUTPUT_KEY}
+    if len(bound) > 1:
+        raise VerificationError(
+            f"The event binds {len(bound)} payloads ({', '.join(sorted(bound))}): a run hands on one.",
+            problems=tuple(f"outputs_sha256.{name} is one of several payloads bound" for name in sorted(bound)),
+        )
+    name: str | None = None
+    if handed is None:
+        if bound:
+            (missing,) = bound
+            raise VerificationError(
+                f"The event binds a payload ({missing}) that {source} did not hand back. A server from before payload "
+                "delivery answers with the event alone: run a newer engine image to have it handed back.",
+                problems=(f"outputs_sha256.{missing} is bound and was not handed back",),
+            )
+    else:
+        name = handed.name if handed.name is not None else next(iter(bound), None)
+        if name is None or name not in bound:
+            raise VerificationError(
+                f"{source} handed back a payload ({name or 'unnamed'}) that the event binds nothing under.",
+                problems=(f"outputs_sha256.{name or '<none>'} is not bound",),
+            )
+    try:
+        check = verify_custody_digest(
+            dict(event_raw),
+            input_bytes=input_bytes,
+            outputs={name: handed.data} if handed is not None and name is not None else None,
+        )
+    except ValueError as err:
+        raise VerificationError(
+            f"The answer of {source} cannot be held to its custody record: {err}",
+            problems=(str(err),),
+        ) from err
+    held = ["input", "result"] + ([f"output:{name}"] if name is not None else [])
+    unheld = [f"{key} was not checked" for key in held if key not in check.checked_files]
+    if not check.ok or unheld:
+        raise VerificationError(
+            f"The answer of {source} does not hold to its own custody record.",
+            problems=tuple(check.problems) + tuple(unheld),
+        )
+    if handed is None or name is None:
+        return Analysis(event=event, payload=None)
+    return Analysis(
+        event=event,
+        payload=Payload(
+            name=name,
+            filename=handed.filename,
+            content_type=handed.content_type or "application/octet-stream",
+            sha256=str(bound[name]),
+            data=handed.data,
+        ),
+    )
 
 
 def _read_local_input(
@@ -784,6 +878,7 @@ class Client:
             )
         return url, digest
 
+    @overload
     def analyze(
         self,
         file: str | Path | bytes | bytearray | memoryview | None = None,
@@ -810,7 +905,97 @@ class Client:
         poll_interval: float = 1.0,
         wait_timeout: float = 600.0,
         output_dir: str | Path | None = None,
-    ) -> InferenceEvent | BatchJob:
+        payload: Literal[False] = False,
+    ) -> InferenceEvent | BatchJob: ...
+
+    @overload
+    def analyze(
+        self,
+        file: str | Path | bytes | bytearray | memoryview | None = None,
+        *,
+        source_uri: str | None = None,
+        filename: str | None = None,
+        content_type: str | None = None,
+        model: str | None = None,
+        models: Sequence[str] | None = None,
+        media_kind: str | None = None,
+        mode: str = "enforce",
+        output: str = "both",
+        model_versions: Mapping[str, str] | None = None,
+        model_options: Mapping[str, Any] | None = None,
+        preset: str | None = None,
+        chunk_sec: int | None = None,
+        output_ttl_sec: int | None = None,
+        webhook_url: str | None = None,
+        max_duration_sec: int | None = None,
+        sandbox: bool | None = None,
+        idempotency_key: str | None = None,
+        session_id: str | None = None,
+        wait: bool = False,
+        poll_interval: float = 1.0,
+        wait_timeout: float = 600.0,
+        output_dir: str | Path | None = None,
+        payload: Literal[True],
+    ) -> Analysis: ...
+
+    @overload
+    def analyze(
+        self,
+        file: str | Path | bytes | bytearray | memoryview | None = None,
+        *,
+        source_uri: str | None = None,
+        filename: str | None = None,
+        content_type: str | None = None,
+        model: str | None = None,
+        models: Sequence[str] | None = None,
+        media_kind: str | None = None,
+        mode: str = "enforce",
+        output: str = "both",
+        model_versions: Mapping[str, str] | None = None,
+        model_options: Mapping[str, Any] | None = None,
+        preset: str | None = None,
+        chunk_sec: int | None = None,
+        output_ttl_sec: int | None = None,
+        webhook_url: str | None = None,
+        max_duration_sec: int | None = None,
+        sandbox: bool | None = None,
+        idempotency_key: str | None = None,
+        session_id: str | None = None,
+        wait: bool = False,
+        poll_interval: float = 1.0,
+        wait_timeout: float = 600.0,
+        output_dir: str | Path | None = None,
+        payload: bool,
+    ) -> InferenceEvent | BatchJob | Analysis: ...
+
+    def analyze(
+        self,
+        file: str | Path | bytes | bytearray | memoryview | None = None,
+        *,
+        source_uri: str | None = None,
+        filename: str | None = None,
+        content_type: str | None = None,
+        model: str | None = None,
+        models: Sequence[str] | None = None,
+        media_kind: str | None = None,
+        mode: str = "enforce",
+        output: str = "both",
+        model_versions: Mapping[str, str] | None = None,
+        model_options: Mapping[str, Any] | None = None,
+        preset: str | None = None,
+        chunk_sec: int | None = None,
+        output_ttl_sec: int | None = None,
+        webhook_url: str | None = None,
+        max_duration_sec: int | None = None,
+        sandbox: bool | None = None,
+        idempotency_key: str | None = None,
+        session_id: str | None = None,
+        wait: bool = False,
+        poll_interval: float = 1.0,
+        wait_timeout: float = 600.0,
+        output_dir: str | Path | None = None,
+        payload: bool = False,
+    ) -> InferenceEvent | BatchJob | Analysis:
         """Analyze a file, raw bytes, or remote URI using the configured runtime.
 
         - ``runtime="local_nano"``: runs through the configured local backend and
@@ -821,9 +1006,20 @@ class Client:
         - ``runtime="cloud"``: uploads local bytes via ``POST /v1/uploads`` -> ``PUT``
           (or uses ``source_uri``), submits ``POST /v1/analyze``, and returns a
           :class:`BatchJob` (polling to completion when ``wait=True``).
+
+        ``payload=True`` (a self-hosted server, or the local CLI through :class:`SubprocessMfBackend`) returns an
+        :class:`Analysis`: the event, and what a pack handed on in place of the input (doc-redact's redacted PDF,
+        agent-payload-cdr's sanitized message) as :class:`Payload`, or ``None`` where the event binds none. Before it is
+        returned, the payload's SHA-256 is held to ``custody.outputs_sha256.<name>``, the event to its own result
+        digest and custody digest, and the input to ``input_sha256``; anything that does not hold raises
+        :class:`VerificationError`. A Cloud job hands its payload on as an output of the job instead:
+        ``download_output(job, artifact="redacted_pdf")``. On a self-hosted server ``output`` is not sent: the server
+        answers with the event, and with the payload as well under ``payload=True``.
         """
         validate_mode(mode)
         validate_output(output)
+        if not isinstance(payload, bool):
+            raise ValidationError("payload must be True or False.", code="invalid_request")
 
         if self.runtime == "local_nano":
             if source_uri is not None:
@@ -846,6 +1042,27 @@ class Client:
                 file_path = Path(file)
                 if not file_path.is_file():
                     raise ValidationError(f"Input file does not exist: {file_path}", code="invalid_request")
+            if payload:
+                if output_dir is not None:
+                    raise ValidationError(
+                        "payload=True hands the payload back in the answer; output_dir writes it into a folder: pass one.",
+                        code="invalid_request",
+                    )
+                event_raw, handed = self._local_backend.analyze_payload(
+                    data=data_bytes,
+                    file_path=file_path,
+                    models=resolved_models,
+                    model_versions=resolved_versions,
+                    model_options=dict(model_options) if model_options else None,
+                    mode=mode,
+                    session_id=session_id,
+                )
+                input_bytes = data_bytes if data_bytes is not None else file_path.read_bytes()  # type: ignore[union-attr]
+                back = None
+                if handed is not None:
+                    handed_name, handed_bytes = handed
+                    back = _HandedBack(None, handed_name, _guess_content_type(handed_name), handed_bytes)
+                return _held_to_custody(event_raw, back, input_bytes, source=type(self._local_backend).__name__)
             return self._local_backend.analyze(
                 data=data_bytes,
                 file_path=file_path,
@@ -893,7 +1110,9 @@ class Client:
             if session_id is not None:
                 extra_headers["x-mf-session-id"] = session_id
 
-            _, payload = self._request_json(
+            if payload:
+                return self._analyze_in_parts(f"/v1/analyze{qs}", raw_bytes, resolved_ct, extra_headers)
+            _, answer = self._request_json(
                 "POST",
                 f"/v1/analyze{qs}",
                 raw_body=raw_bytes,
@@ -903,11 +1122,17 @@ class Client:
                 retryable=False,
             )
             try:
-                return InferenceEvent.from_dict(payload)
+                return InferenceEvent.from_dict(answer)
             except (KeyError, TypeError, ValueError) as err:
                 raise MilliframeError("Self-hosted POST /v1/analyze returned an unexpected payload.") from err
 
         # Cloud runtime
+        if payload:
+            raise ValidationError(
+                "payload=True is for a self-hosted server or the local CLI. A Cloud job hands its payload on as an output "
+                'of the job: download_output(job, artifact="redacted_pdf") fetches it and checks its digest.',
+                code="invalid_request",
+            )
         if mode != "enforce" or session_id is not None:
             # The Cloud API takes neither (it answers 422 to both): said here, never dropped in silence.
             raise ValidationError(
@@ -940,3 +1165,53 @@ class Client:
                 timeout=wait_timeout,
             )
         return job
+
+    def _analyze_in_parts(
+        self,
+        path: str,
+        raw_bytes: bytes,
+        content_type: str,
+        extra_headers: Mapping[str, str],
+    ) -> Analysis:
+        """``POST /v1/analyze`` asking for the answer in parts: the event, and the payload a pack handed on."""
+        url = self.base_url + path
+        headers = self._build_headers(
+            authenticated=False,
+            content_type=content_type,
+            accept=_PARTS_ACCEPT,
+            extra=extra_headers or None,
+        )
+        _, answer_headers, body = self._request_raw("POST", url, body=raw_bytes, headers=headers, retryable=False)
+        try:
+            boundary = form_data_boundary(answer_headers.get("content-type"))
+            parts = read_form_data(body, boundary) if boundary is not None else None
+        except MultipartError as err:
+            raise MilliframeError(f"{url} did not answer with a readable answer in parts: {err}") from err
+        if parts is None:
+            # In JSON: a server from before answers in parts. Its event is held to the same record, and refused where it
+            # binds a payload it did not hand back.
+            try:
+                event_json = json.loads(body.decode("utf-8"))
+            except (UnicodeDecodeError, ValueError) as err:
+                raise MilliframeError(f"{url} did not answer with valid JSON.") from err
+            return _held_to_custody(event_json, None, raw_bytes, source=url)
+        events = [part for part in parts if part.name == "event"]
+        if len(events) != 1 or events[0].filename is not None:
+            raise MilliframeError(f"{url} answered in parts without its one event part.")
+        event_part = events[0]
+        if (event_part.content_type or "").split(";", 1)[0].strip().lower() != "application/json":
+            raise MilliframeError(f"{url} answered with an event part that is not JSON ({event_part.content_type}).")
+        try:
+            event_raw = json.loads(event_part.data.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError) as err:
+            raise MilliframeError(f"{url} answered with an event part that is not valid JSON.") from err
+        others = [part for part in parts if part is not event_part]
+        if len(others) > 1:
+            raise VerificationError(
+                f"{url} handed back {len(others)} payloads ({', '.join(part.name for part in others)}): a run hands on one.",
+                problems=tuple(f"{part.name} is one of several payloads handed back" for part in others),
+            )
+        handed = (
+            _HandedBack(others[0].name, others[0].filename, others[0].content_type, others[0].data) if others else None
+        )
+        return _held_to_custody(event_raw, handed, raw_bytes, source=url)

@@ -193,6 +193,32 @@ export interface InferenceEvent {
 	custody?: CustodyReceipt | null;
 }
 
+/**
+ * What a pack handed on in place of its input, as a self-hosted server handed it back: doc-redact's redacted PDF,
+ * agent-payload-cdr's sanitized message. Its SHA-256 was checked against the event's custody record before it got here.
+ */
+export interface Payload {
+	/** The name its digest goes by under `custody.outputs_sha256`: `redacted_pdf`, `sanitized_payload`. */
+	name: string;
+	/** The file name the server gave it (`redacted.pdf`, `sanitized`), where it gave one. */
+	filename: string | null;
+	/** Its media type as the server stated it (`application/pdf`, `application/json`, `text/plain; charset=utf-8`). */
+	contentType: string;
+	/** `sha256:<64 hex>` of `bytes`: the digest the event binds it by. */
+	sha256: string;
+	bytes: Uint8Array;
+}
+
+/**
+ * A self-hosted server's answer when asked for the payload as well (`analyze({ payload: true })`): the event, and the
+ * payload a pack handed on in place of the input, held to the event's custody record. `payload` is `null` exactly when
+ * the event binds none: a pack that answers in JSON alone, or a run that handed nothing on.
+ */
+export interface Analysis {
+	event: InferenceEvent;
+	payload: Payload | null;
+}
+
 /** Presigned direct-to-storage upload target returned by `POST /v1/uploads`. */
 export interface UploadTarget {
 	upload_id: string;
@@ -360,6 +386,17 @@ export interface AnalyzeOptions extends CreateJobOptions {
 	wait?: boolean;
 	pollIntervalMs?: number;
 	waitTimeoutMs?: number;
+}
+
+/**
+ * `analyze()` asked for the payload as well (a self-hosted server only): what a pack handed on in place of the input
+ * (doc-redact's redacted PDF, agent-payload-cdr's sanitized message), held to the event's custody record before it is
+ * returned in an `Analysis`. A Cloud job hands its payload on as an output of the job instead:
+ * `downloadOutput(job, { artifact: 'redacted_pdf' })`. Kept apart from `AnalyzeOptions`, so options typed as those
+ * are the call of before.
+ */
+export interface PayloadOption {
+	payload?: boolean;
 }
 
 const MODEL_ID_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;

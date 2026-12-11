@@ -21,10 +21,12 @@ export {
 	RateLimitError,
 	ServiceUnavailableError,
 	ValidationError,
+	VerificationError,
 	type ApiErrorOptions
 } from './errors.js';
 
 export {
+	type Analysis,
 	type AnalysisMode,
 	type AnalyzeOptions,
 	type AnalyzeResult,
@@ -49,6 +51,8 @@ export {
 	type ModelOptionsMap,
 	type NormalizedBBox,
 	type OutputMode,
+	type Payload,
+	type PayloadOption,
 	type PiiVideoOptions,
 	type ReasonCode,
 	type ReasonLayer,

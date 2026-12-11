@@ -394,6 +394,34 @@ class InferenceEvent:
 
 
 @dataclass(frozen=True)
+class Payload:
+    """What a pack handed on in place of its input, as a runtime handed it back: doc-redact's redacted PDF,
+    agent-payload-cdr's sanitized message. Its SHA-256 was checked against the event's custody record before it got here.
+    """
+
+    #: The name its digest goes by under ``custody.outputs_sha256``: ``redacted_pdf``, ``sanitized_payload``.
+    name: str
+    #: The file name the runtime gave it (``redacted.pdf``, ``sanitized``), where it gave one.
+    filename: str | None
+    #: Its media type as the runtime stated it (``application/pdf``, ``application/json``, ``text/plain; charset=utf-8``).
+    content_type: str
+    #: ``sha256:<64 hex>`` of ``data``: the digest the event binds it by.
+    sha256: str
+    data: bytes = field(repr=False)
+
+
+@dataclass(frozen=True)
+class Analysis:
+    """A self-hosted server's answer when asked for the payload as well (``analyze(..., payload=True)``): the event, and
+    the payload a pack handed on in place of the input, held to the event's custody record. ``payload`` is ``None``
+    exactly when the event binds none: a pack that answers in JSON alone, or a run that handed nothing on.
+    """
+
+    event: InferenceEvent
+    payload: Payload | None = None
+
+
+@dataclass(frozen=True)
 class UploadTarget:
     """Presigned direct-to-storage upload link returned by ``POST /v1/uploads``."""
 

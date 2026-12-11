@@ -1,6 +1,6 @@
 // Compile-time checks (test/types.test.mjs runs tsc over this file): the client's runtime decides what analyze()
 // is typed as, with no cast, so the README's blocks compile under `strict` as written.
-import { MilliframeClient, type BatchJob, type InferenceEvent } from '../../dist/index.js';
+import { MilliframeClient, type Analysis, type AnalyzeOptions, type BatchJob, type InferenceEvent } from '../../dist/index.js';
 
 export async function cloudJob(): Promise<BatchJob> {
 	const cloud = new MilliframeClient({ apiKey: 'mf_key' });
@@ -37,4 +37,38 @@ export async function aMistakeStillFails(): Promise<void> {
 	// @ts-expect-error a Cloud client's analyze() gives a BatchJob, never an InferenceEvent
 	const wrong: InferenceEvent = await cloud.analyze({ data: new Uint8Array([1]) });
 	void wrong;
+}
+
+export async function selfHostedPayload(): Promise<Uint8Array | null> {
+	const local = MilliframeClient.fromLocalServer(undefined, { unixSocket: 'mf-sock/mf.sock' });
+	const result: Analysis = await local.analyze({ data: new Uint8Array([1]), filename: 'a.pdf', model: 'doc-redact', payload: true });
+	const verdict: string = result.event.fused_verdict;
+	const name: string | undefined = result.payload?.name;
+	void verdict;
+	void name;
+	// Without it, or with it false, the call is the call of before.
+	const event: InferenceEvent = await local.analyze({ data: new Uint8Array([1]), payload: false });
+	void event;
+	return result.payload?.bytes ?? null;
+}
+
+export async function aPayloadIsNoEvent(): Promise<void> {
+	const local = MilliframeClient.fromLocalServer();
+	// @ts-expect-error analyze({ payload: true }) gives an Analysis, never an InferenceEvent
+	const wrong: InferenceEvent = await local.analyze({ data: new Uint8Array([1]), payload: true });
+	void wrong;
+}
+
+export async function optionsTypedAsBefore(options: AnalyzeOptions): Promise<InferenceEvent> {
+	// Options built ahead and typed as AnalyzeOptions are the call of before: an event, never a union.
+	const local = MilliframeClient.fromLocalServer();
+	const event = await local.analyze(options);
+	const verdict: string = event.fused_verdict;
+	void verdict;
+	return event;
+}
+
+export async function aFlagKnownOnlyAtRunTime(flag: boolean): Promise<InferenceEvent | Analysis> {
+	const local = MilliframeClient.fromLocalServer();
+	return local.analyze({ data: new Uint8Array([1]), payload: flag });
 }

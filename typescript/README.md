@@ -73,6 +73,19 @@ const event = await local.analyze({
 console.log(event.ok, event.fused_verdict, event.reason_codes.map((c) => c.code));
 ```
 
+Two packs hand back a file in place of yours. doc-redact gives the redacted PDF, and agent-payload-cdr gives the message with its hidden text taken out. Ask for it with `payload: true`:
+
+```ts
+import { writeFile } from 'node:fs/promises';
+
+const contract = await readFile('contract.pdf');
+const result = await local.analyze({ data: contract, filename: 'contract.pdf', model: 'doc-redact', payload: true });
+console.log(result.event.fused_verdict);
+if (result.payload) await writeFile('contract.redacted.pdf', result.payload.bytes);
+```
+
+The server sends the file beside the event. Before `analyze` resolves, the client checks the file's SHA-256 against the digest in the event's custody record, the event against its own digests, and your input against `input_sha256`. If anything differs it throws `VerificationError` and returns nothing. A pack that answers in JSON alone gives `result.payload === null`. On the Cloud API the file is an output of the job, fetched with `cloud.downloadOutput(job, { artifact: 'redacted_pdf' })`.
+
 With `--listen 127.0.0.1:8080` in place of `--unix`, use `MilliframeClient.fromLocalServer('http://127.0.0.1:8080')` from a container that joins the server's network (`docker run --rm --network=container:mf ...`): a `--network=none` container publishes no port.
 
 ### Browser / Edge WebAssembly (zero media upload)
@@ -130,7 +143,7 @@ export async function isFromMilliframe(rawBody: Uint8Array, headers: Headers): P
 
 ## Error handling
 
-Every error extends `MilliframeError`: `ApiError`, `AuthenticationError` (401), `PaymentRequiredError` (402), `PermissionDeniedError` (403), `NotFoundError` (404), `ConflictError` (409), `ValidationError` (400/422), `RateLimitError` (429), `ServiceUnavailableError` (503; `code` `not_open` while the hosted API is not open, thrown at once and never retried), `JobTimeoutError`, and `LocalRuntimeError`.
+Every error extends `MilliframeError`: `ApiError`, `AuthenticationError` (401), `PaymentRequiredError` (402), `PermissionDeniedError` (403), `NotFoundError` (404), `ConflictError` (409), `ValidationError` (400/422), `RateLimitError` (429), `ServiceUnavailableError` (503; `code` `not_open` while the hosted API is not open, thrown at once and never retried), `JobTimeoutError`, `LocalRuntimeError`, and `VerificationError` (an answer that does not match its own custody record, thrown by `analyze({ payload: true })` in place of a result, with each mismatch in `problems`).
 
 ## Enterprise licensing & custom rules
 

@@ -42,6 +42,28 @@ class LocalNanoBackend:
     ) -> InferenceEvent:
         raise NotImplementedError("Subclasses of LocalNanoBackend must implement analyze().")
 
+    def analyze_payload(
+        self,
+        *,
+        data: bytes | None,
+        file_path: Path | None,
+        models: list[str],
+        model_versions: dict[str, str] | None,
+        model_options: dict[str, Any] | None,
+        mode: str,
+        session_id: str | None,
+    ) -> tuple[dict[str, Any], tuple[str, bytes] | None]:
+        """Run as :meth:`analyze` does, and hand back what a pack handed on in place of the input as well.
+
+        Returns the event as the runtime wrote it and the payload as ``(file name, bytes)``, or ``None`` where the run
+        handed nothing on. The client holds both to the event's custody record before returning them
+        (``Client.analyze(..., payload=True)``). A backend that runs nothing able to hand a payload back says so.
+        """
+        raise LocalRuntimeError(
+            f"{type(self).__name__} hands no payload back. payload=True runs on a self-hosted server "
+            "(Client.from_local_server(...)) or with the Milliframe CLI (SubprocessMfBackend)."
+        )
+
 
 class SubprocessMfBackend(LocalNanoBackend):
     """Local backend delegating offline analysis to the ``mf`` CLI binary."""
@@ -102,6 +124,63 @@ class SubprocessMfBackend(LocalNanoBackend):
         session_id: str | None,
     ) -> InferenceEvent:
         del model_versions, session_id
+        return InferenceEvent.from_dict(
+            self._run(
+                data=data,
+                file_path=file_path,
+                models=models,
+                model_options=model_options,
+                mode=mode,
+                output=output,
+                output_dir=output_dir,
+            )
+        )
+
+    def analyze_payload(
+        self,
+        *,
+        data: bytes | None,
+        file_path: Path | None,
+        models: list[str],
+        model_versions: dict[str, str] | None,
+        model_options: dict[str, Any] | None,
+        mode: str,
+        session_id: str | None,
+    ) -> tuple[dict[str, Any], tuple[str, bytes] | None]:
+        """``mf analyze`` with a fresh ``--out-dir``: the CLI writes a document pack's payload there, and nothing else."""
+        del model_versions, session_id
+        with tempfile.TemporaryDirectory(prefix="milliframe_payload_") as folder:
+            out_dir = Path(folder)
+            event = self._run(
+                data=data,
+                file_path=file_path,
+                models=models,
+                model_options=model_options,
+                mode=mode,
+                output="both",
+                output_dir=out_dir,
+            )
+            written = sorted(path for path in out_dir.iterdir())
+            if len(written) > 1:
+                raise LocalRuntimeError(
+                    f"The local CLI wrote {len(written)} files ({', '.join(path.name for path in written)}); a run hands on one payload."
+                )
+            if not written or not written[0].is_file():
+                return event, None
+            return event, (written[0].name, written[0].read_bytes())
+
+    def _run(
+        self,
+        *,
+        data: bytes | None,
+        file_path: Path | None,
+        models: list[str],
+        model_options: dict[str, Any] | None,
+        mode: str,
+        output: str,
+        output_dir: Path | None,
+    ) -> dict[str, Any]:
+        """Run ``mf analyze`` once and return the event it printed, as it printed it."""
         binary = self._resolve_binary()
         if not self.packs:
             raise LocalRuntimeError(
@@ -161,7 +240,7 @@ class SubprocessMfBackend(LocalNanoBackend):
                 raise LocalRuntimeError("Local CLI emitted invalid JSON on stdout.") from err
             if not isinstance(payload, dict):
                 raise LocalRuntimeError("Local CLI emitted a non-object JSON payload.")
-            return InferenceEvent.from_dict(payload)
+            return payload
         finally:
             if temp_file is not None:
                 try:

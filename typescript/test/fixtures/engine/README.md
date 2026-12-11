@@ -13,8 +13,19 @@ written by hand. Every event here holds floats written as `1.0` inside its deter
 | `doc-redact.job.json` | a finished doc-redact batch job (`mf-server --oneshot` over a local spool, no `output` stated, so `both`) |
 | `doc-redact.job.events.jsonl` | that job's events file |
 | `doc-redact.job.redacted.pdf` | the redacted PDF that job delivered under `structured_urls.redacted_pdf` |
+| `answers.json` | each answer of a self-hosted server below: its input, query, `Accept` and `Content-Type` |
+| `invoice-with-identifiers.pdf` | an input made for these answers: one page of Helvetica with an SSN, an IBAN, a card number and an email address |
+| `tool-result-hidden-text.json` | an input made for these answers: an MCP tool result whose text hides an HTML comment and zero-width characters |
+| `doc-redact.answer.multipart` | `mf-server` over a Unix socket, `POST /v1/analyze?models=doc-redact` with `Accept: multipart/form-data`: the event, then the redacted PDF |
+| `doc-redact.answer.json` | the same request without `Accept`: the event alone, as every server answers in JSON |
+| `agent-payload-cdr.answer.multipart` | the same for agent-payload-cdr: the event, then the sanitized message |
+| `doc-forensics.answer.multipart`, `doc-forensics.answer.json` | the same for doc-forensics, which hands nothing on: the event alone, in parts and in JSON |
 
 The packs are development bundles signed with the engine's public selftest key, the receipts are unsigned
 (`signer_kind: none`), and the engine named itself `milliframe-engine 0.1.0` (`MF_ENGINE_BUNDLE`). In
 `doc-redact.job.json` the `file://` addresses name a neutral folder in place of the one the job ran in: no receipt
 binds an address, so every digest is the engine's own.
+
+The answers came from a development `mf-server` on a Unix socket, with the same selftest packs, no receipt key and the
+same `MF_ENGINE_BUNDLE`. `.gitattributes` keeps every file here as it was written, since an answer in parts holds both
+kinds of line end.

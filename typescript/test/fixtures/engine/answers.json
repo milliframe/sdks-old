@@ -1,0 +1,37 @@
+{
+  "agent-payload-cdr": {
+    "accept": "multipart/form-data",
+    "body": "agent-payload-cdr.answer.multipart",
+    "content_type": "multipart/form-data; boundary=mf-200a6672afe00b17243f8ef83d476f60",
+    "input": "tool-result-hidden-text.json",
+    "query": "models=agent-payload-cdr"
+  },
+  "doc-forensics": {
+    "accept": "multipart/form-data",
+    "body": "doc-forensics.answer.multipart",
+    "content_type": "multipart/form-data; boundary=mf-3b210c6a3eaa2922b925eb2a87c382c2",
+    "input": "invoice-with-identifiers.pdf",
+    "query": "models=doc-forensics"
+  },
+  "doc-forensics-json": {
+    "accept": null,
+    "body": "doc-forensics.answer.json",
+    "content_type": "application/json",
+    "input": "invoice-with-identifiers.pdf",
+    "query": "models=doc-forensics"
+  },
+  "doc-redact": {
+    "accept": "multipart/form-data",
+    "body": "doc-redact.answer.multipart",
+    "content_type": "multipart/form-data; boundary=mf-6cc4da4854257d60cc65b861d88ee0fc",
+    "input": "invoice-with-identifiers.pdf",
+    "query": "models=doc-redact"
+  },
+  "doc-redact-json": {
+    "accept": null,
+    "body": "doc-redact.answer.json",
+    "content_type": "application/json",
+    "input": "invoice-with-identifiers.pdf",
+    "query": "models=doc-redact"
+  }
+}

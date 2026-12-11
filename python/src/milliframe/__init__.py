@@ -23,9 +23,11 @@ from .errors import (
     RateLimitError,
     ServiceUnavailableError,
     ValidationError,
+    VerificationError,
 )
 from .local import LocalNanoBackend, OnnxNanoBackend, SubprocessMfBackend
 from .types import (
+    Analysis,
     BatchJob,
     CustodyReceipt,
     CustodyVerification,
@@ -34,6 +36,7 @@ from .types import (
     JobArtifacts,
     JobBilling,
     JobError,
+    Payload,
     ReasonCode,
     Status,
     StatusResult,
@@ -53,6 +56,7 @@ from .verification import (
 )
 
 __all__ = [
+    "Analysis",
     "ApiError",
     "AuthenticationError",
     "BASE_URL",
@@ -73,6 +77,7 @@ __all__ = [
     "MilliframeError",
     "NotFoundError",
     "OnnxNanoBackend",
+    "Payload",
     "PaymentRequiredError",
     "PermissionDeniedError",
     "RateLimitError",
@@ -85,6 +90,7 @@ __all__ = [
     "UploadTarget",
     "UsableSpan",
     "ValidationError",
+    "VerificationError",
     "__version__",
     "canonical_json",
     "compute_custody_digest",
