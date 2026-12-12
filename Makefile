@@ -7,6 +7,7 @@ UV ?= uv
 INTEGRATIONS_VENV := integrations/.venv
 INTEGRATIONS_PYTHON := $(CURDIR)/$(INTEGRATIONS_VENV)/bin/python
 INTEGRATIONS_PATH := $(CURDIR)/python/src:$(CURDIR)/integrations/guard/src:$(CURDIR)/integrations/mcp/src:$(CURDIR)/integrations/langchain/src:$(CURDIR)/integrations/llamaindex
+AI_SDK_CORE := integrations/agent-frameworks/vercel-ai-sdk/node_modules/milliframe
 # Any request that is not to this machine goes to a proxy that is not there: a test that reached a network would fail.
 OFFLINE := HTTP_PROXY=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9 http_proxy=http://127.0.0.1:9 https_proxy=http://127.0.0.1:9 NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost OPENAI_AGENTS_DISABLE_TRACING=1
 GITLEAKS ?= $(firstword $(wildcard $(shell command -v gitleaks 2>/dev/null) $(HOME)/.local/bin/gitleaks /opt/homebrew/bin/gitleaks /usr/local/bin/gitleaks /usr/bin/gitleaks))
@@ -37,7 +38,11 @@ integrations-test: integrations-venv
 		echo "integrations/$$package"; \
 		( cd integrations/$$package && $(OFFLINE) PYTHONPATH=$(INTEGRATIONS_PATH) $(INTEGRATIONS_PYTHON) -W error::ResourceWarning -m unittest discover -s tests ) || exit 1; \
 	done
-	cd integrations/agent-frameworks/vercel-ai-sdk && npm ci --no-audit --no-fund --silent && $(OFFLINE) MILLIFRAME_TEST_PYTHON=$(INTEGRATIONS_PYTHON) npm test
+	cd integrations/agent-frameworks/vercel-ai-sdk && npm ci --no-audit --no-fund --silent
+	@# The AI SDK package runs against this tree's milliframe, the release it goes out with, in place of the one npm installed.
+	cd typescript && npm run --silent build
+	rm -rf $(AI_SDK_CORE) && mkdir -p $(AI_SDK_CORE) && cp -R typescript/package.json typescript/dist $(AI_SDK_CORE)/
+	cd integrations/agent-frameworks/vercel-ai-sdk && $(OFFLINE) MILLIFRAME_TEST_PYTHON=$(INTEGRATIONS_PYTHON) npm test
 
 integrations-lock:
 	cd integrations && $(UV) pip compile requirements-test.in --universal --generate-hashes --python-version 3.13 -o requirements-test.txt

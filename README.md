@@ -116,7 +116,7 @@ Then `Client.from_local_server(unix_socket="mf-sock/mf.sock")` (Python) or `Mill
 
 ## Integrations
 
-[integrations/](integrations) checks documents and tool output before a model reads them, in the tools agents already run: an MCP server (`uvx milliframe-mcp`), LangChain middleware and tools, LlamaIndex postprocessors, OpenAI Agents guardrails and a Vercel AI SDK wrapper. Each runs on the Cloud API or on your own server, and `make integrations-test` runs their tests with no network.
+[integrations/](integrations) checks documents and tool output before a model reads them, in the tools agents already run: an MCP server (`uvx milliframe-mcp`), LangChain middleware and tools, LlamaIndex postprocessors, OpenAI Agents guardrails and a Vercel AI SDK wrapper. Each runs on the Cloud API or on your own server, the Python ones also through the Milliframe CLI, and `make integrations-test` runs their tests with no network.
 
 ## Enterprise licensing & custom rules
 

@@ -1,6 +1,6 @@
 # Milliframe integrations
 
-A model that reads a document or a tool's output reads the whole thing, including text a person can't see: a line in white on a white page, an HTML comment, Unicode tag characters that spell an instruction. These packages put Milliframe's document and payload checks in front of the model, in the tools you already use. Each runs the same on your own Milliframe server, which can run with no network, and on the Milliframe Cloud API.
+A model that reads a document or a tool's output reads the whole thing, including text a person can't see: a line in white on a white page, an HTML comment, Unicode tag characters that spell an instruction. These packages put Milliframe's document and payload checks in front of the model, in the tools you already use. Each runs the same on your own Milliframe server, which can run with no network, and on the Milliframe Cloud API. The Python packages also run through the Milliframe CLI on your machine, with no server at all.
 
 | Package | For | Install |
 |---|---|---|
@@ -27,9 +27,10 @@ One environment variable decides, in each package:
 
 - `MILLIFRAME_UNIX_SOCKET`, the socket of your own server in a `--network=none` container. Files stay on your machine.
 - `MILLIFRAME_SERVER_URL`, the address of your own server.
+- `MILLIFRAME_CLI`, the Milliframe CLI on your machine, with `MILLIFRAME_PACKS` (its pack files or their folder) and `MILLIFRAME_LICENSE`. Python packages only.
 - `MILLIFRAME_API_KEY`, the Milliframe Cloud API. The free Sandbox has 200 document scans a month.
 
-With two set, the packages refuse to guess. Each answer carries a custody digest, which the client recomputes, with the digest of the bytes it sent, before it uses the answer.
+With two set, the packages refuse to guess. Each answer carries a custody digest. Before it uses the answer, the client recomputes it, with the digest of the bytes it sent and of the file handed back, and holds it to the request it sent.
 
 ## Tests
 

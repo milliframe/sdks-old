@@ -1,7 +1,8 @@
 """milliframe-mcp: Milliframe's document and payload checks as Model Context Protocol tools, over stdio.
 
 Run it from an MCP client with ``uvx milliframe-mcp`` and one of ``MILLIFRAME_UNIX_SOCKET`` (your own server),
-``MILLIFRAME_SERVER_URL`` (its address) or ``MILLIFRAME_API_KEY`` (the Cloud API) in its environment.
+``MILLIFRAME_SERVER_URL`` (its address), ``MILLIFRAME_CLI`` (the Milliframe CLI on this machine, with
+``MILLIFRAME_PACKS`` and ``MILLIFRAME_LICENSE``) or ``MILLIFRAME_API_KEY`` (the Cloud API) in its environment.
 """
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ import os
 import sys
 from typing import IO, Mapping, Sequence
 
+from milliframe import SubprocessMfBackend
 from milliframe_guard import FilePolicy, Guard, GuardConfigError, explain
 
 from .protocol import PROTOCOL_VERSIONS, StdioServer, Tool, ToolResult
@@ -91,6 +93,9 @@ def _check(environ: Mapping[str, str]) -> int:
     print(f"It answers: {state.status}. {state.message}".rstrip(". ") + ".")
     if state.models:
         print("Packs it runs: " + ", ".join(f"{model} {version}" for model, version in sorted(state.models.items())))
+    backend = guard.client.local_backend
+    if isinstance(backend, SubprocessMfBackend):
+        print("Packs it is given: " + ", ".join(pack.name for pack in backend.packs))
     return 0 if state.open else 1
 
 
@@ -98,8 +103,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="milliframe-mcp",
         description="Milliframe's document and payload checks as MCP tools, over stdio.",
-        epilog="Environment: MILLIFRAME_UNIX_SOCKET, MILLIFRAME_SERVER_URL or MILLIFRAME_API_KEY (one of them); "
-        "MILLIFRAME_ALLOWED_DIRS to limit the folders tools read and write; MILLIFRAME_MCP_LOG=calls for a line a call.",
+        epilog="Environment: MILLIFRAME_UNIX_SOCKET, MILLIFRAME_SERVER_URL, MILLIFRAME_CLI (with MILLIFRAME_PACKS and "
+        "MILLIFRAME_LICENSE) or MILLIFRAME_API_KEY (one of them); MILLIFRAME_ALLOWED_DIRS to limit the folders tools "
+        "read and write; MILLIFRAME_MCP_LOG=calls for a line a call.",
     )
     parser.add_argument("--version", action="version", version=f"milliframe-mcp {__version__}")
     parser.add_argument("--check", action="store_true", help="say where files go and whether it answers, then exit")

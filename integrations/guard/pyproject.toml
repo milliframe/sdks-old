@@ -24,7 +24,8 @@ classifiers = [
 	"Topic :: Security",
 	"Typing :: Typed",
 ]
-dependencies = ["milliframe>=0.1.1"]
+# analyze(payload=True), VerificationError and Client.local_backend arrive in milliframe 0.2.0.
+dependencies = ["milliframe>=0.2.0,<0.3"]
 
 [project.optional-dependencies]
 openai-agents = ["openai-agents>=0.3"]

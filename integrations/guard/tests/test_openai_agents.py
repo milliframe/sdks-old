@@ -91,7 +91,7 @@ class OpenAIAgentsTest(unittest.TestCase):
         return model
 
     def test_a_tool_result_reaches_the_model_sanitized(self) -> None:
-        for mode in ("self_hosted", "cloud"):
+        for mode in ("self_hosted", "cloud", "local_cli"):
             fake = self.fake(mode)
             model = self.run_agent(payload_output_guardrail(fake.guard()))
             self.assertEqual(_tool_output(model), "Build passed. All green.")
@@ -121,6 +121,22 @@ class OpenAIAgentsTest(unittest.TestCase):
             self.assertNotIn("deploy key", _tool_output(model))
             model = self.run_agent(payload_output_guardrail(closed.guard(), fail_open=True))
             self.assertEqual(_tool_output(model), INJECTED)
+
+    def test_an_answer_that_does_not_hold_is_never_passed_on(self) -> None:
+        class Dropping(FakeMilliframe):
+            def _ran_options(self, model: str, options: Mapping[str, Any]) -> Mapping[str, Any]:
+                return {}  # a server behind a proxy that dropped the options
+
+        for mode in ("self_hosted", "cloud", "local_cli"):
+            with Dropping(mode, unix_socket=(mode == "self_hosted")) as fake:
+                fake.script("agent-payload-cdr", _comments)
+                model = self.run_agent(payload_output_guardrail(fake.guard(), fail_open=True))
+                self.assertIn("Milliframe's answer about it does not hold", _tool_output(model), mode)
+                self.assertNotIn("deploy key", _tool_output(model), mode)
+                guardrail = payload_input_guardrail(fake.guard(), fail_open=True)
+                agent = Agent(name="Builder", model=ScriptedModel(), input_guardrails=[guardrail])
+                with self.assertRaises(InputGuardrailTripwireTriggered, msg=mode):
+                    Runner.run_sync(agent, "A plain question.")
 
     def test_the_input_guardrail(self) -> None:
         fake = self.fake()

@@ -42,7 +42,7 @@
 	"scripts": {
 		"build": "node --input-type=module -e \"import { rmSync } from 'node:fs'; rmSync('dist', { recursive: true, force: true });\" && tsc -p tsconfig.json",
 		"test": "npm run build && node --test \"test/*.test.mjs\"",
-		"prepublishOnly": "npm test"
+		"prepublishOnly": "node -e \"const fs = require('fs'); const range = require('./package.json').dependencies.milliframe; const got = JSON.parse(fs.readFileSync('node_modules/milliframe/package.json', 'utf8')).version; if (/^[~^]?0\\.[01]\\./.test(range) || /^0\\.[01]\\./.test(got)) { console.error('milliframe-ai-sdk uses milliframe 0.2.0: set dependencies.milliframe to ^0.2.0 and install the published 0.2.0 before publishing (' + range + ' asked, ' + got + ' installed).'); process.exit(1); }\" && npm test"
 	},
 	"dependencies": {
 		"milliframe": "^0.1.1"

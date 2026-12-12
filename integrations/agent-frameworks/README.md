@@ -1,6 +1,6 @@
 # Milliframe in agent frameworks
 
-An agent that calls a tool hands the model whatever the tool returned. A fetched page can carry an HTML comment written for the model, and a tool result can carry Unicode tag characters that spell an instruction and show up as nothing on screen. Here is how to put Milliframe's checks in front of the model in three frameworks. Each runs on your own Milliframe server or on the Milliframe Cloud API, as `MILLIFRAME_UNIX_SOCKET`, `MILLIFRAME_SERVER_URL` or `MILLIFRAME_API_KEY` says.
+An agent that calls a tool hands the model whatever the tool returned. A fetched page can carry an HTML comment written for the model, and a tool result can carry Unicode tag characters that spell an instruction and show up as nothing on screen. Here is how to put Milliframe's checks in front of the model in three frameworks. Each runs on your own Milliframe server or on the Milliframe Cloud API, as `MILLIFRAME_UNIX_SOCKET`, `MILLIFRAME_SERVER_URL` or `MILLIFRAME_API_KEY` says. The two in Python also run through the Milliframe CLI on your machine (`MILLIFRAME_CLI`).
 
 ## OpenAI Agents SDK
 

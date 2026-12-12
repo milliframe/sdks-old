@@ -8,7 +8,7 @@ from typing import Any, Awaitable, Callable, Literal, Optional, Sequence
 
 from langchain.agents.middleware import AgentMiddleware, ToolCallRequest
 from langchain_core.messages import ToolMessage
-from milliframe import MilliframeError
+from milliframe import MilliframeError, VerificationError
 from milliframe_guard import Guard, GuardError, explain
 
 OnQuarantine = Literal["withhold", "raise"]
@@ -24,7 +24,8 @@ class MilliframePayloadMiddleware(AgentMiddleware):
 
     A quarantined result is withheld: the model gets a short note in its place (``on_quarantine="withhold"``), or the
     run stops with :class:`milliframe_guard.GuardError` (``"raise"``). When the check itself cannot run (the server is
-    down, the API is not open), the result is withheld too, unless ``fail_open`` is set. ``tools`` limits the guard to
+    down, the API is not open), the result is withheld too, unless ``fail_open`` is set. An answer that does not hold
+    to its custody record is no check that could not run: its result is withheld whatever ``fail_open`` says. ``tools`` limits the guard to
     the tools named. What was done is kept in the tool message's ``response_metadata["milliframe"]``, which the model
     does not read.
     """
@@ -83,6 +84,8 @@ class MilliframePayloadMiddleware(AgentMiddleware):
                 found.update(zip(as_text, texts))
             cleaned = [found[index] for index in places]
         except (MilliframeError, ValueError) as err:
+            if isinstance(err, VerificationError):
+                return _withheld(result, f"The tool result was withheld: Milliframe's answer about it does not hold. {explain(err, self.guard)}")
             if self.fail_open:
                 return result
             return _withheld(result, f"The tool result was withheld: Milliframe could not check it. {explain(err, self.guard)}")

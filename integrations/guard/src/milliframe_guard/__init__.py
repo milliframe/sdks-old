@@ -1,8 +1,8 @@
-"""Milliframe's document and payload checks, the same on the Cloud API and on your own server.
+"""Milliframe's document and payload checks, the same on the Cloud API, on your own server and through the CLI.
 
     from milliframe_guard import Guard
 
-    guard = Guard.from_env()            # MILLIFRAME_UNIX_SOCKET, MILLIFRAME_SERVER_URL or MILLIFRAME_API_KEY
+    guard = Guard.from_env()            # MILLIFRAME_UNIX_SOCKET, MILLIFRAME_SERVER_URL, MILLIFRAME_CLI or MILLIFRAME_API_KEY
     check = guard.audit_pdf("invoice.pdf")
     print(check.summary())
 
@@ -14,7 +14,7 @@ Every answer's custody record is recomputed here before it is returned.
 from __future__ import annotations
 
 from ._version import __version__
-from .config import ENV_API_KEY, ENV_SERVER_URL, ENV_UNIX_SOCKET, client_from_env
+from .config import ENV_API_KEY, ENV_CLI, ENV_LICENSE, ENV_PACKS, ENV_SERVER_URL, ENV_UNIX_SOCKET, client_from_env
 from .core import (
     AGENT_PAYLOAD_CDR,
     BATCH_SEPARATOR,
@@ -51,6 +51,9 @@ __all__ = [
     "DOC_REDACT",
     "ENV_ALLOWED_DIRS",
     "ENV_API_KEY",
+    "ENV_CLI",
+    "ENV_LICENSE",
+    "ENV_PACKS",
     "ENV_SERVER_URL",
     "ENV_UNIX_SOCKET",
     "FilePolicy",

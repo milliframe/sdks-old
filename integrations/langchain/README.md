@@ -1,6 +1,6 @@
 # langchain-milliframe
 
-When a LangChain agent calls a tool that fetches a web page or reads another server's output, the model reads the whole result. That includes an HTML comment, or a run of Unicode tag characters that spell an instruction and show up as nothing on screen. langchain-milliframe runs each tool result through agent-payload-cdr, Milliframe's payload sanitizer, before the model reads it. It also gives an agent four document tools and a document transformer for RAG. The checks run on your own Milliframe server or on the Milliframe Cloud API.
+When a LangChain agent calls a tool that fetches a web page or reads another server's output, the model reads the whole result. That includes an HTML comment, or a run of Unicode tag characters that spell an instruction and show up as nothing on screen. langchain-milliframe runs each tool result through agent-payload-cdr, Milliframe's payload sanitizer, before the model reads it. It also gives an agent four document tools and a document transformer for RAG. The checks run on your own Milliframe server, through the Milliframe CLI on your machine, or on the Milliframe Cloud API.
 
 ```sh
 pip install "langchain-milliframe[agents]"
@@ -15,7 +15,7 @@ from langchain_milliframe import MilliframePayloadMiddleware
 agent = create_agent(model, tools=[fetch_page], middleware=[MilliframePayloadMiddleware()])
 ```
 
-The middleware takes the hidden stretches out of each text block of a result, a result's blocks together in one call, and passes the rest on. The pack writes no text of its own. A quarantined result reaches the model as a short note marked as an error, or stops the run with `on_quarantine="raise"`. When the check can't run, the result is withheld unless you set `fail_open=True`. What was done goes into the tool message's `response_metadata["milliframe"]`, which the model doesn't read. `tools=[...]` limits it to the tools you name.
+The middleware takes the hidden stretches out of each text block of a result, a result's blocks together in one call, and passes the rest on. The pack writes no text of its own. A quarantined result reaches the model as a short note marked as an error, or stops the run with `on_quarantine="raise"`. When the check can't run, the result is withheld unless you set `fail_open=True`. An answer that doesn't hold to its custody record is withheld either way. What was done goes into the tool message's `response_metadata["milliframe"]`, which the model doesn't read. `tools=[...]` limits it to the tools you name.
 
 ## Tools
 
@@ -48,6 +48,6 @@ Each source file is checked once, however many pages it gave. The texts go throu
 
 ## Where files go
 
-One environment variable decides. `MILLIFRAME_UNIX_SOCKET` is your own server's socket and files stay on your machine. `MILLIFRAME_SERVER_URL` is your server's address. `MILLIFRAME_API_KEY` is the Cloud API, where the free Sandbox has 200 document scans a month. Or pass `guard=Guard(client)` with a `milliframe.Client` of your own. Before a result is used, its custody digest and the digest of the bytes sent are recomputed, and an answer that doesn't match raises an error.
+One environment variable decides. `MILLIFRAME_UNIX_SOCKET` is your own server's socket and files stay on your machine. `MILLIFRAME_SERVER_URL` is your server's address. `MILLIFRAME_CLI` is the Milliframe CLI on your machine, with `MILLIFRAME_PACKS` and `MILLIFRAME_LICENSE`. `MILLIFRAME_API_KEY` is the Cloud API, where the free Sandbox has 200 document scans a month. Or pass `guard=Guard(client)` with a `milliframe.Client` of your own. Before a result is used, its custody digest and the digest of the bytes sent are recomputed and the record is held to the request sent. An answer that doesn't match raises an error.
 
 The packs are described at [milliframe.com/models](https://milliframe.com/models?ref=lc_pypi). Licensed under the [Apache License 2.0](LICENSE).

@@ -113,7 +113,7 @@ class ToolTest(_Fakes):
         folder = self.folder()
         (folder / "invoice.pdf").write_bytes(PDF)
         (folder / "mail.eml").write_bytes(EML)
-        for mode in ("self_hosted", "cloud"):
+        for mode in ("self_hosted", "cloud", "local_cli"):
             fake = self.fake(mode)
             fake.script("doc-forensics", Scripted(verdict="review", reasons=[reason("PROMPT_INJECTION_HIDDEN_TEXT", "critical", page=1, sample=HIDDEN)]))
             pdf = MilliframeAuditPDF(guard=fake.guard()).invoke(_call("milliframe_audit_pdf", {"path": str(folder / "invoice.pdf")}))
@@ -156,23 +156,24 @@ class ToolTest(_Fakes):
         self.assertIn("outside the folders this tool may read", answer.content)
 
     def test_redact_tool_writes_once(self) -> None:
-        folder = self.folder()
-        (folder / "release.pdf").write_bytes(PDF)
-        fake = self.fake("cloud", deliver_payloads=True)
-        fake.script("doc-redact", lambda data, options: redaction(b"%PDF-1.7 redacted", [{"page": 1, "bbox_pt": [1, 2, 3, 4], "rule": "email"}]))
-        redact = MilliframeRedactPDF(guard=fake.guard())
-        first = redact.invoke(_call("milliframe_redact_pdf", {"path": str(folder / "release.pdf"), "rules": ["email"]}))
-        self.assertEqual(first.status, "success", first.content)
-        self.assertEqual((folder / "release.redacted.pdf").read_bytes(), b"%PDF-1.7 redacted")
-        self.assertIn("The redacted file is release.redacted.pdf.", json.loads(first.content)["summary"])
-        again = redact.invoke(_call("milliframe_redact_pdf", {"path": str(folder / "release.pdf")}))
-        self.assertEqual(again.status, "error")
-        self.assertIn("already exists", again.content)
+        for mode in ("self_hosted", "cloud", "local_cli"):
+            folder = self.folder()
+            (folder / "release.pdf").write_bytes(PDF)
+            fake = self.fake(mode)
+            fake.script("doc-redact", lambda data, options: redaction(b"%PDF-1.7 redacted", [{"page": 1, "bbox_pt": [1, 2, 3, 4], "rule": "email"}]))
+            redact = MilliframeRedactPDF(guard=fake.guard())
+            first = redact.invoke(_call("milliframe_redact_pdf", {"path": str(folder / "release.pdf"), "rules": ["email"]}))
+            self.assertEqual(first.status, "success", (mode, first.content))
+            self.assertEqual((folder / "release.redacted.pdf").read_bytes(), b"%PDF-1.7 redacted")
+            self.assertIn("The redacted file is release.redacted.pdf.", json.loads(first.content)["summary"])
+            again = redact.invoke(_call("milliframe_redact_pdf", {"path": str(folder / "release.pdf")}))
+            self.assertEqual(again.status, "error")
+            self.assertIn("already exists", again.content)
 
     def test_redact_tool_when_the_file_does_not_come_back(self) -> None:
         folder = self.folder()
         (folder / "release.pdf").write_bytes(PDF)
-        fake = self.fake("self_hosted")
+        fake = self.fake("cloud", deliver_payloads=False)
         fake.script("doc-redact", lambda data, options: redaction(b"%PDF-1.7 redacted", [{"page": 1, "bbox_pt": [1, 2, 3, 4]}]))
         answer = MilliframeRedactPDF(guard=fake.guard()).invoke(_call("milliframe_redact_pdf", {"path": str(folder / "release.pdf")}))
         self.assertEqual(answer.status, "error")
@@ -243,7 +244,7 @@ class MiddlewareTest(_Fakes):
         return state, model
 
     def test_a_tool_result_is_sanitized_before_the_model_reads_it(self) -> None:
-        for mode in ("self_hosted", "cloud"):
+        for mode in ("self_hosted", "cloud", "local_cli"):
             fake = self.fake(mode)
             state, model = self.run_agent(MilliframePayloadMiddleware(fake.guard()), [read_build_log])
             given = [message for message in model.seen[-1] if isinstance(message, ToolMessage)][0]
@@ -295,6 +296,19 @@ class MiddlewareTest(_Fakes):
             _, model = self.run_agent(MilliframePayloadMiddleware(closed.guard(), fail_open=True), [read_build_log])
             given = [message for message in model.seen[-1] if isinstance(message, ToolMessage)][0]
             self.assertEqual(given.content, INJECTED)
+
+    def test_an_answer_that_does_not_hold_is_withheld_even_failing_open(self) -> None:
+        class Dropping(FakeMilliframe):
+            def _ran_options(self, model: str, options: Mapping[str, Any]) -> Mapping[str, Any]:
+                return {}  # a server behind a proxy that dropped the options
+
+        for mode in ("self_hosted", "cloud", "local_cli"):
+            with Dropping(mode, unix_socket=(mode == "self_hosted")) as fake:
+                fake.script("agent-payload-cdr", _comments)
+                _, model = self.run_agent(MilliframePayloadMiddleware(fake.guard(), fail_open=True), [read_build_log])
+                given = [message for message in model.seen[-1] if isinstance(message, ToolMessage)][0]
+                self.assertIn("Milliframe's answer about it does not hold", given.content, mode)
+                self.assertNotIn("deploy key", given.content, mode)
 
     def test_only_the_tools_named(self) -> None:
         fake = self.fake()

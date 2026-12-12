@@ -58,7 +58,7 @@ class _Setup(unittest.TestCase):
 
 class PostprocessorTest(_Setup):
     def test_retrieved_passages_are_guarded_and_keep_their_scores(self) -> None:
-        for mode in ("self_hosted", "cloud"):
+        for mode in ("self_hosted", "cloud", "local_cli"):
             fake = self.fake(mode)
             nodes = self.nodes()
             retrieved = [NodeWithScore(node=node, score=score) for node, score in zip(nodes, (0.9, 0.8, 0.7))]
@@ -68,7 +68,7 @@ class PostprocessorTest(_Setup):
             self.assertEqual(out[1].node.metadata["milliframe_verdict"], "sanitized")
             self.assertEqual(out[0].node.metadata["milliframe_source_verdict"], "ok")
             self.assertIn("<!--", nodes[1].get_content())  # the retrieved nodes themselves are left as they were
-            self.assertEqual(len([seen for seen in fake.requests if seen.method == "POST" and seen.path == "/v1/analyze"]), 3)
+            self.assertEqual(len([seen for seen in fake.requests if (seen.method == "POST" and seen.path == "/v1/analyze") or seen.method == "CLI"]), 3)
 
     def test_with_a_real_retriever(self) -> None:
         fake = self.fake()

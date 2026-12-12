@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Sequence
 
-from milliframe import MilliframeError
+from milliframe import MilliframeError, VerificationError
 
 
 class GuardError(MilliframeError):
@@ -19,12 +19,12 @@ class InputRefusedError(GuardError):
     """The input was refused before anything was sent: wrong kind of file, empty, too large or out of bounds."""
 
 
-class UnverifiedAnswerError(GuardError):
-    """The answer's custody record does not hold, so nothing from it is handed on."""
+class UnverifiedAnswerError(GuardError, VerificationError):
+    """The answer's custody record does not hold, so nothing from it is handed on. It is the SDK's
+    ``VerificationError`` too: ``problems`` lists every reason."""
 
     def __init__(self, message: str, problems: Sequence[str] = ()) -> None:
-        super().__init__(message)
-        self.problems: tuple[str, ...] = tuple(problems)
+        VerificationError.__init__(self, message, problems=problems)
 
 
 class NotWrittenError(GuardError):

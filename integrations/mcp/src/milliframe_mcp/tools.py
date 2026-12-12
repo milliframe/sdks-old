@@ -66,7 +66,7 @@ _FINDING = {
     },
     "required": ["code", "severity", "confidence", "evidence"],
 }
-_WHERE = {"type": "string", "enum": ["cloud", "self_hosted"]}
+_WHERE = {"type": "string", "enum": ["cloud", "self_hosted", "local_cli"]}
 
 AUDIT_OUTPUT = {
     "type": "object",
@@ -282,7 +282,7 @@ class Toolbox:
                     "type": "string",
                     "description": "Where to write the redacted PDF. Default: beside the input, ending in .redacted.pdf.",
                 },
-                "overwrite": {"type": "boolean", "default": False, "description": "Replace a file already at output_path."},
+                "overwrite": {"type": "boolean", "default": False, "description": "Replace a PDF already at output_path. A file of another kind is never replaced."},
                 "rules": {
                     "type": "array",
                     "items": {"type": "string", "enum": list(REDACTION_RULES)},
@@ -431,15 +431,16 @@ class Toolbox:
                     "file, not covered, and the result is checked for anything left behind. Areas come from rules "
                     "(us_ssn, us_ein, iban_mod97, luhn_pan, aba_routing, email, phone, dob, mrn, case_number), from "
                     "terms you list, or from boxes you give by page. With none of the three, every rule runs. The "
-                    "redacted PDF is written to output_path, and a file already there is kept unless overwrite is "
-                    f"true. Terms are not written to any answer or log. {where}"
+                    "redacted PDF is written to output_path. A file already there is kept unless overwrite is true, "
+                    f"and only a PDF is ever replaced. Terms are not written to any answer or log. {where}"
                 ),
                 input_schema=redact_schema,
                 output_schema=REDACT_OUTPUT,
                 annotations={
                     "title": "Redact a PDF",
                     "readOnlyHint": False,
-                    "destructiveHint": False,
+                    # overwrite replaces a PDF that is already there: not only additive.
+                    "destructiveHint": True,
                     "idempotentHint": False,
                     "openWorldHint": cloud,
                 },

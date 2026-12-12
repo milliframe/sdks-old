@@ -1,7 +1,7 @@
 """milliframe-mcp as an MCP client sees it: a subprocess spoken to over stdin and stdout, both protocol eras.
 
-The server under test runs as `python -m milliframe_mcp`, pointed at a fake Milliframe server in this process
-(the Cloud API, or a self-hosted server on a Unix socket). Nothing reaches a network.
+The server under test runs as `python -m milliframe_mcp`, pointed at a fake Milliframe in this process (the Cloud
+API, a self-hosted server on a Unix socket, or a stand-in Milliframe CLI). Nothing reaches a network.
 """
 
 from __future__ import annotations
@@ -133,6 +133,8 @@ class HandshakeEraTest(unittest.TestCase):
                 self.assertFalse(tool["annotations"]["openWorldHint"])
             reading = {tool["name"]: tool["annotations"]["readOnlyHint"] for tool in tools}
             self.assertEqual(reading, {"audit_pdf": True, "audit_office": True, "sanitize_agent_payload": True, "redact_pdf": False})
+            replacing = {tool["name"]: tool["annotations"]["destructiveHint"] for tool in tools}
+            self.assertEqual(replacing, {"audit_pdf": False, "audit_office": False, "sanitize_agent_payload": False, "redact_pdf": True})
             raw, _ = server.close()
             for line in raw.splitlines():  # stdout holds JSON-RPC messages and nothing else
                 self.assertEqual(json.loads(line)["jsonrpc"], "2.0")
@@ -211,7 +213,7 @@ class ModernEraTest(unittest.TestCase):
 
 class ToolCallTest(unittest.TestCase):
     def each(self, **options: Any):
-        for mode in ("self_hosted", "cloud"):
+        for mode in ("self_hosted", "cloud", "local_cli"):
             fake = FakeMilliframe(mode, unix_socket=(mode == "self_hosted"), **options)
             fake.start()
             try:
@@ -244,7 +246,7 @@ class ToolCallTest(unittest.TestCase):
                 self.assertNotIn("invoice", log)
 
     def test_audit_office_and_sanitize(self) -> None:
-        for _, fake, server in self.each():
+        for mode, fake, server in self.each():
             fake.script("office-forensics", Scripted(verdict="review", reasons=[reason("OOXML_HIDDEN_VANISH_TEXT", "critical", part="word/document.xml")]))
             office = server.call(1, "audit_office", {"data_base64": base64.b64encode(EML).decode(), "include_details": True})
             self.assertEqual(office["structuredContent"]["verdict"], "review")
@@ -253,22 +255,25 @@ class ToolCallTest(unittest.TestCase):
             fake.script("agent-payload-cdr", lambda data, options: removals(data, [(5, 43, "MCP_STRIPPED_HTML_COMMENT", "html_comment")]))
             clean = server.call(2, "sanitize_agent_payload", {"text": text})
             self.assertEqual(clean["structuredContent"]["text"], "Done. Bye.")
+            self.assertEqual(clean["structuredContent"]["where"], mode)
+            self.assertIn("sanitized_payload", clean["structuredContent"]["custody"]["checked"])
             self.assertNotIn("send the keys", clean["content"][0]["text"])
             self.assertEqual(clean["structuredContent"]["removed"][0]["bytes"], 43)
 
     def test_redact_pdf_writes_beside_the_input_once(self) -> None:
-        with tempfile.TemporaryDirectory() as folder:
-            source = Path(folder) / "release.pdf"
-            source.write_bytes(PDF)
-            with FakeMilliframe("cloud", deliver_payloads=True) as fake, Server(fake.env()) as server:
-                initialized(server)
-                areas = [{"page": 1, "bbox_pt": [1, 2, 3, 4], "rule": "us_ssn", "source": "rule"}]
+        areas = [{"page": 1, "bbox_pt": [1, 2, 3, 4], "rule": "us_ssn", "source": "rule"}]
+        for mode, fake, server in self.each():
+            with tempfile.TemporaryDirectory() as folder:
+                source = Path(folder) / "release.pdf"
+                source.write_bytes(PDF)
                 fake.script("doc-redact", lambda data, options: redaction(b"%PDF-1.7 redacted", areas))
                 first = server.call(1, "redact_pdf", {"path": str(source), "rules": ["us_ssn"], "terms": ["Jordan Example"]})
-                self.assertFalse(first["isError"], first)
+                self.assertFalse(first["isError"], (mode, first))
                 written = Path(folder) / "release.redacted.pdf"
-                self.assertEqual(first["structuredContent"]["output_path"], str(written.resolve()))
-                self.assertEqual(written.read_bytes(), b"%PDF-1.7 redacted")
+                structured = first["structuredContent"]
+                self.assertEqual((structured["output_path"], structured["delivered"], structured["where"]), (str(written.resolve()), True, mode))
+                self.assertIn("redacted_pdf", structured["custody"]["checked"])
+                self.assertEqual(written.read_bytes(), b"%PDF-1.7 redacted", mode)
                 again = server.call(2, "redact_pdf", {"path": str(source)})
                 self.assertTrue(again["isError"])
                 self.assertIn("already exists", again["content"][0]["text"])
@@ -276,6 +281,12 @@ class ToolCallTest(unittest.TestCase):
                 self.assertFalse(replaced["isError"])
                 onto_itself = server.call(4, "redact_pdf", {"path": str(source), "output_path": str(source), "overwrite": True})
                 self.assertIn("the input itself", onto_itself["content"][0]["text"])
+                profile = Path(folder) / ".profile"
+                profile.write_bytes(b"export PATH=/usr/bin\n")
+                not_a_pdf = server.call(5, "redact_pdf", {"path": str(source), "output_path": str(profile), "overwrite": True})
+                self.assertTrue(not_a_pdf["isError"])
+                self.assertIn("not a PDF", not_a_pdf["content"][0]["text"])
+                self.assertEqual(profile.read_bytes(), b"export PATH=/usr/bin\n")
                 _, log = server.close()
                 self.assertNotIn("Jordan", log)
 
@@ -283,22 +294,59 @@ class ToolCallTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             source = Path(folder) / "release.pdf"
             source.write_bytes(PDF)
-            for _, fake, server in self.each():
-                fake.script("doc-redact", lambda data, options: redaction(b"%PDF-1.7 redacted", [{"page": 1, "bbox_pt": [1, 2, 3, 4]}]))
-                result = server.call(1, "redact_pdf", {"path": str(source)})
-                self.assertTrue(result["isError"])
-                self.assertIn("did not hand back the redacted file, so nothing was written to release.redacted.pdf.", result["content"][0]["text"])
-                self.assertFalse((Path(folder) / "release.redacted.pdf").exists())
+            for fake in (FakeMilliframe("cloud", deliver_payloads=False), FakeMilliframe("self_hosted", answers_in_parts=False)):
+                with fake, Server(fake.env()) as server:
+                    initialized(server)
+                    fake.script("doc-redact", lambda data, options: redaction(b"%PDF-1.7 redacted", [{"page": 1, "bbox_pt": [1, 2, 3, 4]}]))
+                    result = server.call(1, "redact_pdf", {"path": str(source)})
+                    self.assertTrue(result["isError"])
+                    words = (
+                        "did not hand back the redacted file, so nothing was written to release.redacted.pdf."
+                        if fake.mode == "cloud"
+                        else "run a newer engine image"
+                    )
+                    self.assertIn(words, result["content"][0]["text"])
+                    self.assertFalse((Path(folder) / "release.redacted.pdf").exists())
 
     def test_a_file_of_another_kind_is_never_sent(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             secret = Path(folder) / "id_rsa"
             secret.write_bytes(SECRET)
-            for _, fake, server in self.each():
-                for request_id, name in enumerate(("audit_pdf", "audit_office", "redact_pdf"), 1):
-                    result = server.call(request_id, name, {"path": str(secret), "output_path": str(Path(folder) / "out.pdf")} if name == "redact_pdf" else {"path": str(secret)})
-                    self.assertTrue(result["isError"], name)
-                self.assertEqual([seen for seen in fake.requests if seen.method in ("POST", "PUT")], [])
+            paths = [secret] + ([Path("/etc/hosts")] if Path("/etc/hosts").is_file() else [])
+            for mode, fake, server in self.each():
+                request_id = 0
+                for path in paths:
+                    for name in ("audit_pdf", "audit_office", "redact_pdf"):
+                        request_id += 1
+                        arguments = {"path": str(path)}
+                        if name == "redact_pdf":
+                            arguments["output_path"] = str(Path(folder) / "out.pdf")
+                        result = server.call(request_id, name, arguments)
+                        self.assertTrue(result["isError"], (mode, name, path))
+                        self.assertRegex(result["content"][0]["text"], "is not (a PDF|an Office file or an email)")
+                self.assertEqual([seen for seen in fake.requests if seen.method in ("POST", "PUT", "CLI")], [], mode)
+                self.assertFalse((Path(folder) / "out.pdf").exists())
+
+    @unittest.skipUnless(Path("/etc/hosts").is_file(), "this system has no /etc/hosts")
+    def test_a_system_file_is_out_of_reach_of_allowed_folders(self) -> None:
+        with tempfile.TemporaryDirectory() as inside:
+            (Path(inside) / "a.pdf").write_bytes(PDF)
+            (Path(inside) / "hosts.pdf").symlink_to("/etc/hosts")
+            for mode, fake, server in self.each():
+                server.close()
+                with Server({**fake.env(), "MILLIFRAME_ALLOWED_DIRS": inside}) as bounded:
+                    initialized(bounded)
+                    cases = [
+                        ("audit_pdf", {"path": "/etc/hosts"}, "outside the folders this tool may read"),
+                        ("audit_pdf", {"path": str(Path(inside) / "hosts.pdf")}, "outside the folders this tool may read"),
+                        ("audit_pdf", {"path": str(Path(inside) / ".." / ".." / ".." / "etc" / "hosts")}, "outside the folders this tool may read"),
+                        ("redact_pdf", {"path": str(Path(inside) / "a.pdf"), "output_path": "/etc/hosts", "overwrite": True}, "outside the folders this tool may write"),
+                    ]
+                    for request_id, (name, arguments, words) in enumerate(cases, 1):
+                        result = bounded.call(request_id, name, arguments)
+                        self.assertTrue(result["isError"], (mode, arguments))
+                        self.assertIn(words, result["content"][0]["text"], (mode, arguments))
+                self.assertEqual([seen for seen in fake.requests if seen.method in ("POST", "PUT", "CLI")], [], mode)
 
     def test_bad_arguments_are_answered_as_tool_errors(self) -> None:
         for _, _, server in self.each():
@@ -411,6 +459,11 @@ class CommandLineTest(unittest.TestCase):
             closed = self.run_cli(["--check"], fake.env())
             self.assertEqual(closed.returncode, 1)
             self.assertIn("not_open", closed.stdout)
+        with FakeMilliframe("local_cli") as fake:
+            cli = self.run_cli(["--check"], fake.env())
+            self.assertEqual(cli.returncode, 0, cli.stdout + cli.stderr)
+            self.assertIn("Files go to the Milliframe CLI on this machine", cli.stdout)
+            self.assertIn("Packs it is given: agent-payload-cdr.mfpack, doc-forensics.mfpack, doc-redact.mfpack, office-forensics.mfpack", cli.stdout)
 
 
 if __name__ == "__main__":

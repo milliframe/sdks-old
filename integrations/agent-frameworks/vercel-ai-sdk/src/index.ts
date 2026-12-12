@@ -9,18 +9,24 @@
  * what a person would not see: Unicode tag characters that spell an instruction, an HTML comment, a terminal escape,
  * an image whose address carries data out. The pack takes those stretches out and adds nothing of its own. The
  * result is rebuilt here from the input and the answer's list of removals, and its SHA-256 is held to the digest
- * the answer and its custody receipt state before anything is handed on.
+ * the answer and its custody receipt state before anything is handed on. Text your own server hands back must be
+ * that rebuild byte for byte, and the receipt must bind the answer's result and the request this package sent.
  */
 
 import {
 	MilliframeClient,
 	MilliframeError,
 	ServiceUnavailableError,
+	VerificationError,
+	computeParamsSha256,
+	parseJson,
 	sha256Bytes,
 	verifyCustodyDigest,
+	type Analysis,
 	type BatchJob,
 	type CustodyReceipt,
-	type InferenceEvent
+	type InferenceEvent,
+	type Payload
 } from 'milliframe';
 
 export const VERSION = '0.1.0';
@@ -48,7 +54,7 @@ export interface SanitizeResult {
 		digestSha256: string;
 		inputSha256: string;
 		signed: boolean;
-		/** What this client recomputed and found equal. */
+		/** What this client recomputed and found equal: `receipt`, `input`, `result`, `request`, and as the answer allows `sanitized_payload` and `events_jsonl`. */
 		checked: string[];
 		jobId: string | null;
 	};
@@ -71,8 +77,13 @@ export interface SanitizeOptions {
 	plain?: boolean;
 }
 
-/** An answer whose digests do not add up: nothing from it is handed on. */
-export class UnverifiedAnswerError extends MilliframeError {}
+/** An answer whose digests do not add up: nothing from it is handed on. It is the SDK's `VerificationError` too. */
+export class UnverifiedAnswerError extends VerificationError {
+	constructor(message: string, problems: readonly string[] = []) {
+		super(message, { problems });
+		this.name = 'UnverifiedAnswerError';
+	}
+}
 /** The environment does not say where payloads go, or says it two ways. */
 export class GuardConfigError extends MilliframeError {}
 
@@ -87,6 +98,18 @@ function processEnv(): Record<string, string | undefined> {
 function readEnv(env: Record<string, string | undefined>, name: string): string | undefined {
 	const value = env[name];
 	return value !== undefined && value.trim().length > 0 ? value.trim() : undefined;
+}
+
+/** The SDK's word that an answer does not hold, as this package's error. Anything else stays as it was. */
+function asUnverified(err: unknown): unknown {
+	if (err instanceof VerificationError && !(err instanceof UnverifiedAnswerError)) {
+		return new UnverifiedAnswerError(`The answer does not hold to its custody record, so nothing from it is used: ${err.message}`, err.problems);
+	}
+	return err;
+}
+
+function sameBytes(left: Uint8Array, right: Uint8Array): boolean {
+	return left.length === right.length && left.every((byte, index) => byte === right[index]);
 }
 
 function plural(count: number, word: string, many = `${word}s`): string {
@@ -196,8 +219,15 @@ export class PayloadGuard {
 			this.queue = run.catch(() => undefined);
 			return run;
 		}
-		const event = (await this.client.analyze(request)) as InferenceEvent;
-		return this.answer(input, event, event.custody ?? null, null, {});
+		// Your own server hands the sanitized text back too. The SDK holds it to its digest, and the answer to the
+		// request it sent, before it returns.
+		let analysis: Analysis;
+		try {
+			analysis = await this.client.analyze({ ...request, payload: true });
+		} catch (err) {
+			throw asUnverified(err);
+		}
+		return this.answer(input, analysis.event, analysis.event, null, {}, analysis.payload, modelOptions, false);
 	}
 
 	private async runCloud(input: Uint8Array, request: Record<string, unknown>): Promise<SanitizeResult> {
@@ -216,23 +246,43 @@ export class PayloadGuard {
 		if (job.status !== 'completed') {
 			throw new MilliframeError(`The Cloud job ${job.job_id} ended ${job.status} (${job.error?.code ?? job.status}): ${job.error?.message ?? 'it gave no answer'}`);
 		}
-		const events = await this.client.downloadOutput(job, { artifact: 'events_jsonl' });
+		let events: Uint8Array;
+		try {
+			events = await this.client.downloadOutput(job, { artifact: 'events_jsonl' });
+		} catch (err) {
+			throw asUnverified(err);
+		}
 		const lines = decoder.decode(events).split('\n').filter((line) => line.trim().length > 0);
 		if (lines.length !== 1) {
 			throw new MilliframeError(`A payload job answers with one event; its events.jsonl holds ${lines.length}.`);
 		}
-		return this.answer(input, JSON.parse(lines[0]) as InferenceEvent, job.custody ?? null, job.job_id, { events_jsonl: events });
+		// parseJson keeps each number as the engine wrote it, so the event's result digest can be recomputed.
+		const event = parseJson(lines[0]) as InferenceEvent;
+		const modelOptions = (request.modelOptions as Record<string, Record<string, unknown>>)[MODEL];
+		return this.answer(input, event, job, job.job_id, { events_jsonl: events }, null, modelOptions, true);
 	}
 
+	/**
+	 * One answer, held to its custody record: `record` is the event on your own server and the job on the Cloud API.
+	 * `handed` is the text your own server handed back. With `holdRequest`, the record's `params_sha256` must be the
+	 * hash of the request sent (your own server's answer was held to it by the SDK already).
+	 */
 	private async answer(
 		input: Uint8Array,
 		event: InferenceEvent,
-		custody: CustodyReceipt | null,
+		record: InferenceEvent | BatchJob,
 		jobId: string | null,
-		outputs: Record<string, Uint8Array>
+		outputs: Record<string, Uint8Array>,
+		handed: Payload | null,
+		modelOptions: Record<string, unknown>,
+		holdRequest: boolean
 	): Promise<SanitizeResult> {
+		const custody: CustodyReceipt | null = record.custody ?? null;
 		if (custody === null) {
 			throw new UnverifiedAnswerError('The answer carries no custody record, so it cannot be vouched for.');
+		}
+		if (handed !== null && handed.name !== PAYLOAD_OUTPUT) {
+			throw new UnverifiedAnswerError(`agent-payload-cdr hands on ${PAYLOAD_OUTPUT}, and the answer handed back ${handed.name}.`);
 		}
 		const receipt = custody as unknown as Record<string, unknown>;
 		const details = (event.models?.[MODEL] ?? {}) as Record<string, unknown>;
@@ -255,16 +305,35 @@ export class PayloadGuard {
 					throw new UnverifiedAnswerError('The rebuilt payload does not match the digest the answer states for it.');
 				}
 			}
+			if (handed !== null && !sameBytes(handed.bytes, rebuilt)) {
+				throw new UnverifiedAnswerError('The payload handed back is not the input with the listed removals taken out.');
+			}
 			if (bound !== undefined) {
 				outputs = { ...outputs, [PAYLOAD_OUTPUT]: rebuilt };
 			}
 			text = decoder.decode(rebuilt);
 		}
-		const verification = await verifyCustodyDigest(custody, { inputBytes: input, outputs });
+		const verification = await verifyCustodyDigest(record, { inputBytes: input, outputs, event });
 		if (!verification.ok) {
-			throw new UnverifiedAnswerError(`The answer's custody record does not hold, so nothing from it is used: ${verification.problems.slice(0, 3).join('; ')}`);
+			throw new UnverifiedAnswerError(
+				`The answer's custody record does not hold, so nothing from it is used: ${verification.problems.slice(0, 3).join('; ')}`,
+				verification.problems
+			);
+		}
+		if (verification.checkedFiles.result !== true) {
+			throw new UnverifiedAnswerError("The custody record does not bind the answer's result, so the answer cannot be vouched for.");
+		}
+		if (holdRequest) {
+			const wanted = await computeParamsSha256({ models: [MODEL], modelOptions: { [MODEL]: modelOptions }, output: 'both', mode: 'enforce' });
+			if (wanted !== receipt.params_sha256) {
+				throw new UnverifiedAnswerError(
+					`The custody record binds another request than the one sent (${MODEL}, its options, output both). What ran is not what was asked, so nothing from the answer is used.`,
+					['params_sha256 is not the hash of the request that was sent']
+				);
+			}
 		}
 		checked.add('receipt');
+		checked.add('request');
 		for (const [name, matched] of Object.entries(verification.checkedFiles)) {
 			if (matched) checked.add(name.replace(/^output:/, ''));
 		}
@@ -315,7 +384,7 @@ export interface GuardToolsOptions {
 	guard?: PayloadGuard;
 	/** Guard only the tools named. */
 	only?: string[];
-	/** When the check cannot run, hand the result on unchecked. Off: it is withheld. */
+	/** When the check cannot run, hand the result on unchecked. Off: it is withheld. An answer that does not hold to its custody record is withheld either way. */
 	failOpen?: boolean;
 	/** Hosts whose images may stay. */
 	imageHosts?: string[];
@@ -373,6 +442,10 @@ export function guardTools<T extends Record<string, AnyTool>>(tools: T, options:
 				try {
 					checked = await guard.sanitize(serialized, { asText, imageHosts: options.imageHosts });
 				} catch (err) {
+					// failOpen is for a check that could not run. An answer that does not hold is never passed on.
+					if (err instanceof VerificationError) {
+						return withheld(`The tool result was withheld: Milliframe's answer about it does not hold. ${err.message}`);
+					}
 					if (options.failOpen) return result;
 					const reason = err instanceof ServiceUnavailableError && err.code === 'not_open'
 						? 'The Milliframe Cloud API is not open yet.'

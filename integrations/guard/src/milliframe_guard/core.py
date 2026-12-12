@@ -1,9 +1,13 @@
-"""Run a check on the Cloud API or on your own server and get one answer back, its custody record recomputed here.
+"""Run a check on the Cloud API, on your own server or through the Milliframe CLI, and get one answer back, its custody
+record recomputed here.
 
-On your own server the answer is the event the server returns. On the Cloud API a check is a job: the file is
-uploaded once, the job is submitted with an idempotency key, waited for, and its ``events.jsonl`` is downloaded and
-held to the job's receipt. Either way the guard recomputes the custody digest, the digest of the bytes it sent and the
-digest of the answer's result before it returns anything, and raises :class:`UnverifiedAnswerError` when one differs.
+On your own server, and through the CLI, the answer is the event that comes back, with the file a pack hands on in
+place of its input (doc-redact's redacted PDF, agent-payload-cdr's sanitized message) where it hands one on. On the
+Cloud API a check is a job: the file is uploaded once, the job is submitted with an idempotency key, waited for, and
+its ``events.jsonl`` and the file it hands on are downloaded and held to the job's receipt. Wherever it ran, the guard
+recomputes the custody digest, the digests of the bytes it sent, of the answer's result and of the file handed on,
+and holds the record to the request it sent (its pack, its options, the output asked for), before it returns anything.
+It raises :class:`UnverifiedAnswerError` when one differs.
 """
 
 from __future__ import annotations
@@ -28,6 +32,10 @@ from milliframe import (
     CustodyVerification,
     InferenceEvent,
     MilliframeError,
+    Payload,
+    SubprocessMfBackend,
+    VerificationError,
+    compute_params_sha256,
     sha256_bytes,
     verify_custody_digest,
 )
@@ -92,6 +100,19 @@ def file_kind(data: bytes) -> str | None:
     return "eml" if headers >= 2 else None
 
 
+def _replaceable_pdf(path: Path) -> bool:
+    """Whether a redacted file may take the place of the file at ``path``: a regular file named ``.pdf`` whose first
+    bytes are ``%PDF-``. Stricter than :func:`file_kind`, which finds a header anywhere in the first 1024 bytes, so that
+    a script or a config file that only quotes one is never replaced."""
+    try:
+        if path.suffix.lower() != ".pdf" or not path.is_file():
+            return False
+        with path.open("rb") as handle:
+            return handle.read(len(_PDF_MAGIC)) == _PDF_MAGIC
+    except OSError:
+        return False
+
+
 @dataclass(frozen=True)
 class _Answer:
     event: InferenceEvent
@@ -102,9 +123,11 @@ class _Answer:
     delivered: bytes | None
 
 
-def _checked(verification: CustodyVerification) -> tuple[str, ...]:
+def _checked(verification: CustodyVerification, *held: str) -> tuple[str, ...]:
+    """What was recomputed and found equal: the receipt, then each name it holds (``input``, ``result``, a payload's
+    name, ``events_jsonl``, ``request``), and whatever else ``held`` names."""
     names = {name.split(":", 1)[-1] for name, matched in verification.checked_files.items() if matched}
-    return ("receipt",) + tuple(sorted(names))
+    return ("receipt",) + tuple(sorted(names | set(held)))
 
 
 def _require(verification: CustodyVerification) -> None:
@@ -115,6 +138,26 @@ def _require(verification: CustodyVerification) -> None:
         )
     if not verification.checked_files.get("result"):
         raise UnverifiedAnswerError("The custody record does not bind the answer's result, so the answer cannot be vouched for.")
+
+
+def _hold_request(receipt: CustodyReceipt, model: str, model_options: Mapping[str, Any] | None, output: str) -> None:
+    """Hold the record to the request this guard sent: its one pack, the options as sent, the output asked for and mode
+    ``enforce``, bound as the engine binds them (doc-redact's terms by their number, never their text).
+
+    Every other digest of an answer vouches for what the server ran. This one says it ran what was asked: a server
+    that never got the options (a proxy that dropped them, say) hands back a document made without them, and a
+    redaction without its terms still has every other digest right.
+    """
+    try:
+        wanted = compute_params_sha256([model], model_options=model_options, output=output, mode="enforce")
+    except (TypeError, ValueError, OverflowError) as err:
+        raise UnverifiedAnswerError(f"The request this guard sent has no canonical form ({err}), so no answer to it can be held to it.") from None
+    if not hmac.compare_digest(wanted, receipt.params_sha256):
+        raise UnverifiedAnswerError(
+            f"The custody record binds another request than the one sent ({model}, its options, output {output}). "
+            "What ran is not what was asked, so nothing from the answer is used.",
+            ("params_sha256 is not the hash of the request that was sent",),
+        )
 
 
 def _one_event(raw: bytes) -> InferenceEvent:
@@ -167,14 +210,16 @@ def rebuild_payload(data: bytes, details: Mapping[str, Any]) -> bytes:
 
 
 class Guard:
-    """Milliframe's document and payload checks, the same on the Cloud API and on your own server.
+    """Milliframe's document and payload checks, the same on the Cloud API, on your own server and through the CLI.
 
-    ``client`` is a ``milliframe.Client``: ``Client(api_key=...)`` for the Cloud API, or
-    ``Client.from_local_server(unix_socket=...)`` for your own ``--network=none`` server. :meth:`from_env` builds it
-    from ``MILLIFRAME_UNIX_SOCKET``, ``MILLIFRAME_SERVER_URL`` or ``MILLIFRAME_API_KEY``.
+    ``client`` is a ``milliframe.Client``: ``Client(api_key=...)`` for the Cloud API,
+    ``Client.from_local_server(unix_socket=...)`` for your own ``--network=none`` server, or
+    ``Client(runtime="local_nano", local_backend=SubprocessMfBackend(packs=[...], license_path=...))`` for the
+    Milliframe CLI on this machine. :meth:`from_env` builds it from ``MILLIFRAME_UNIX_SOCKET``,
+    ``MILLIFRAME_SERVER_URL``, ``MILLIFRAME_CLI`` or ``MILLIFRAME_API_KEY``.
 
-    One guard runs one Cloud job at a time (the free Sandbox runs one at once); a self-hosted server takes calls as
-    they come.
+    One guard runs one Cloud job at a time (the free Sandbox runs one at once); a self-hosted server and the CLI take
+    calls as they come.
     """
 
     def __init__(
@@ -187,8 +232,11 @@ class Guard:
     ) -> None:
         if not isinstance(client, Client):
             raise TypeError("client must be a milliframe.Client.")
-        if client.runtime not in ("cloud", "self_hosted"):
-            raise GuardError("The guard runs checks on the Cloud API or on your own server, not on a local Nano backend.")
+        if client.runtime not in ("cloud", "self_hosted") and not isinstance(client.local_backend, SubprocessMfBackend):
+            raise GuardError(
+                "The guard runs checks on the Cloud API, on your own server or through the Milliframe CLI "
+                "(SubprocessMfBackend). A local Nano backend runs no document pack."
+            )
         if wait_timeout <= 0 or poll_interval <= 0 or max_bytes < 1:
             raise ValueError("wait_timeout, poll_interval and max_bytes must be positive.")
         self.client = client
@@ -206,8 +254,10 @@ class Guard:
 
     @property
     def where(self) -> str:
-        """``cloud`` or ``self_hosted``."""
-        return "cloud" if self.client.runtime == "cloud" else "self_hosted"
+        """``cloud``, ``self_hosted`` or ``local_cli``."""
+        if self.client.runtime == "cloud":
+            return "cloud"
+        return "local_cli" if self.client.runtime == "local_nano" else "self_hosted"
 
     def destination(self) -> str:
         """One sentence that says where files go."""
@@ -215,13 +265,17 @@ class Guard:
             if self.client.base_url.rstrip("/") == BASE_URL:
                 return "Files are uploaded to the Milliframe Cloud API."
             return f"Files are uploaded to the Milliframe API at {self.client.base_url}."
+        backend = self.client.local_backend
+        if isinstance(backend, SubprocessMfBackend):
+            return f"Files go to the Milliframe CLI on this machine ({backend.mf_bin}). Nothing leaves this machine."
         if self.client.unix_socket:
             return f"Files go to your own Milliframe server on the Unix socket {self.client.unix_socket}. Nothing leaves this machine."
         return f"Files go to your own Milliframe server at {self.client.base_url}."
 
     def mounted_models(self) -> frozenset[str] | None:
-        """The packs your own server says it runs, or ``None`` on the Cloud API or when the server cannot be asked."""
-        if self.client.runtime == "cloud":
+        """The packs your own server says it runs, or ``None`` on the Cloud API, through the CLI (its packs are files
+        it reads when it runs) or when the server cannot be asked."""
+        if self.client.runtime != "self_hosted":
             return None
         try:
             models = self.client.status().models
@@ -231,13 +285,21 @@ class Guard:
 
     # --- the four checks -------------------------------------------------------------------------------------
 
-    def audit_pdf(self, file: FileInput, *, filename: str | None = None) -> Check:
+    def audit_pdf(self, file: FileInput, *, filename: str | None = None, evidence_text: bool = False) -> Check:
         """Check a PDF with doc-forensics: text a reader cannot see, instructions written for an AI, black boxes over
-        text that is still there, edits made after the file was first saved."""
+        text that is still there, edits made after the file was first saved.
+
+        A finding names the file's own text (what hidden text says, what an edit changed, a form field's name) by its
+        SHA-256 alone. ``evidence_text=True`` asks for the text beside its digest: it is then in the answer, and on the
+        Cloud API in the job's records. A check's ``to_dict()`` still leaves it out unless ``include_text`` is given.
+        """
+        if not isinstance(evidence_text, bool):
+            raise TypeError("evidence_text must be True or False.")
         data, name = self._read(file, filename, default_name="document.pdf")
         if file_kind(data) != "pdf":
             raise InputRefusedError(f"{name} is not a PDF (no %PDF- header in its first 1024 bytes).")
-        answer = self._run(DOC_FORENSICS, data, filename=name, content_type="application/pdf", options=None, output="json")
+        options = {"evidence_text": True} if evidence_text else None
+        answer = self._run(DOC_FORENSICS, data, filename=name, content_type="application/pdf", options=options, output="json")
         return self._check(DOC_FORENSICS, answer)
 
     def audit_office(self, file: FileInput, *, filename: str | None = None) -> Check:
@@ -506,13 +568,20 @@ class Guard:
     ) -> Redaction:
         """Redact ``file`` and write the redacted PDF to ``output_path``.
 
-        A file already at ``output_path`` is kept unless ``overwrite`` (checked before anything is sent, and again
-        when writing). Raises :class:`NotWrittenError` when the pack refused the file or the server did not hand back
-        the redacted PDF: its ``redaction`` holds the answer, and nothing was written.
+        A file already at ``output_path`` is kept unless ``overwrite``, and ``overwrite`` replaces only a PDF: a file
+        named ``.pdf`` that starts with ``%PDF-``. Both are checked before anything is sent and again just before the
+        write, which narrows the time another program has to swap the file but cannot close it. Raises
+        :class:`NotWrittenError` when the pack refused the file or the server did not hand back the redacted PDF: its
+        ``redaction`` holds the answer, and nothing was written.
         """
         target = Path(output_path).expanduser()
         if target.exists() and not overwrite:
             raise InputRefusedError(f"{target.name} already exists. Choose another output path or allow overwriting.")
+        if target.exists() and not _replaceable_pdf(target):
+            raise InputRefusedError(
+                f"{target.name} already exists and is not a PDF (a file named .pdf that starts with %PDF-): a redacted "
+                "file replaces only a PDF."
+            )
         if not target.parent.is_dir():
             raise InputRefusedError(f"The folder for {target.name} does not exist.")
         if not isinstance(file, (bytes, bytearray, memoryview)) and Path(os.fspath(file)).expanduser().resolve() == target.resolve():
@@ -529,6 +598,8 @@ class Guard:
         )
         if result.verdict == "refused" or result.pdf is None:
             raise NotWrittenError(result.summary(output=target.name), result)
+        if target.exists() and (not overwrite or not _replaceable_pdf(target)):  # it may have changed while the check ran
+            raise InputRefusedError(f"{target.name} changed while the check ran and is not a PDF to replace: nothing was written over it.")
         write_new(target, result.pdf, overwrite=overwrite)
         return result
 
@@ -592,21 +663,64 @@ class Guard:
         if self.client.runtime == "cloud":
             with self._cloud_lock:
                 return self._run_cloud(model, data, filename=filename, content_type=content_type, model_options=model_options, output=output)
-        event = self.client.analyze(
-            data,
-            filename=filename,
-            content_type=content_type,
-            model=model,
-            model_options=model_options,
-            output=output,
-        )
+        return self._run_here(model, data, filename=filename, content_type=content_type, model_options=model_options, output=output)
+
+    def _run_here(
+        self,
+        model: str,
+        data: bytes,
+        *,
+        filename: str,
+        content_type: str,
+        model_options: Mapping[str, Any] | None,
+        output: str,
+    ) -> _Answer:
+        """On your own server or through the CLI: the event comes back at once. A pack that hands a file on is asked
+        for it (``payload=True``), and the SDK holds the event and the file to the event's custody record."""
+        handed: Payload | None = None
+        try:
+            if output == "json":
+                event = self.client.analyze(
+                    data,
+                    filename=filename,
+                    content_type=content_type,
+                    model=model,
+                    model_options=model_options,
+                )
+            else:
+                analysis = self.client.analyze(
+                    data,
+                    filename=filename,
+                    content_type=content_type,
+                    model=model,
+                    model_options=model_options,
+                    payload=True,
+                )
+                event, handed = analysis.event, analysis.payload
+        except VerificationError as err:
+            raise UnverifiedAnswerError(
+                f"The answer does not hold to its custody record, so nothing from it is used: {err}", err.problems
+            ) from None
         if not isinstance(event, InferenceEvent):
             raise GuardError("The server answered with no event.")
         if event.custody is None:
             raise UnverifiedAnswerError("The answer carries no custody record, so it cannot be vouched for.")
-        verification = verify_custody_digest(event, input_bytes=data)
+        name = PAYLOAD_OUTPUTS.get(model)
+        if handed is not None and handed.name != name:
+            raise UnverifiedAnswerError(f"{model} hands on {name}, and the answer handed back {handed.name}.")
+        verification = verify_custody_digest(event, input_bytes=data, outputs={handed.name: handed.data} if handed else None)
         _require(verification)
-        return _Answer(event=event, receipt=event.custody, job=None, checked=_checked(verification), delivered=None)
+        if self.where == "local_cli" or output == "json":
+            # Where the file was asked of your own server, the SDK has held the answer to the request already, with the
+            # output its form binds: both for an answer in parts, json for the JSON answer of a server older than parts.
+            _hold_request(event.custody, model, model_options, output)
+        return _Answer(
+            event=event,
+            receipt=event.custody,
+            job=None,
+            checked=_checked(verification, "request"),
+            delivered=handed.data if handed is not None else None,
+        )
 
     def _run_cloud(
         self,
@@ -645,7 +759,10 @@ class Guard:
             )
         if job.custody is None:
             raise UnverifiedAnswerError("The job carries no custody record, so its answer cannot be vouched for.")
-        events = client.download_output(job, artifact="events_jsonl")
+        try:
+            events = client.download_output(job, artifact="events_jsonl")
+        except VerificationError as err:
+            raise UnverifiedAnswerError("The job's events.jsonl is not the one its receipt binds, so nothing from it is used.", err.problems) from None
         if not isinstance(events, bytes):
             raise GuardError("The job's events.jsonl did not come back as bytes.")
         event = _one_event(events)
@@ -653,9 +770,12 @@ class Guard:
         outputs: dict[str, bytes] = {"events_jsonl": events}
         if delivered is not None:
             outputs[PAYLOAD_OUTPUTS[model]] = delivered
-        verification = verify_custody_digest(job.custody, input_bytes=data, outputs=outputs, event=event)
+        # The job itself, not only its receipt: the SDK then holds the receipt to the request the job states as well.
+        verification = verify_custody_digest(job, input_bytes=data, outputs=outputs, event=event)
         _require(verification)
-        return _Answer(event=event, receipt=job.custody, job=job, checked=_checked(verification), delivered=delivered)
+        # And to the request this guard sent, which the job's own statement of it could differ from.
+        _hold_request(job.custody, model, model_options, output)
+        return _Answer(event=event, receipt=job.custody, job=job, checked=_checked(verification, "request"), delivered=delivered)
 
     def _cloud_payload(self, job: BatchJob, name: str | None) -> bytes | None:
         """The payload a hybrid pack hands on, where the job's artifacts name it; held to its custody digest."""

@@ -11,9 +11,11 @@ from milliframe import InferenceEvent, ReasonCode
 SEVERITIES = ("info", "warning", "medium", "high", "critical")
 _RANK = {name: index for index, name in enumerate(SEVERITIES)}
 
-#: Evidence members that hold the document's own words (a hidden instruction, the text before and after an edit).
-#: A model that reads them may follow them, so model-facing output leaves them out unless asked.
-TEXT_EVIDENCE_KEYS = frozenset({"sample", "samples", "text_before", "text_after"})
+#: Members that hold the file's own free text: what hidden text says (``sample``), what an edit changed
+#: (``text_before``, ``text_after``), a form field's name (``field``), the names the file gives the software that wrote
+#: it (``producer``, ``creator``, ``application``). A model that reads them may follow them, so model-facing output
+#: leaves them out unless asked; each one's ``<member>_sha256``, where the answer states it, stays.
+TEXT_EVIDENCE_KEYS = frozenset({"sample", "samples", "text_before", "text_after", "field", "producer", "creator", "application"})
 
 #: Plain words for the stretches agent-payload-cdr takes out of a payload.
 REMOVAL_WORDS = {
@@ -92,8 +94,9 @@ class Finding:
 class Custody:
     """The custody record of an answer, after this client recomputed it.
 
-    ``checked`` names what was recomputed and found equal: always ``receipt`` (its digest) and ``input`` (the bytes
-    that were sent), and as the answer allows ``result``, ``events_jsonl`` and the payload handed back. An answer whose
+    ``checked`` names what was recomputed and found equal: always ``receipt`` (its digest), ``input`` (the bytes that
+    were sent), ``result`` (the answer) and ``request`` (the pack, options and output this client asked for), and as
+    the answer allows ``events_jsonl`` and the file handed on (``redacted_pdf``, ``sanitized_payload``). An answer whose
     record does not hold is never returned: the guard raises :class:`~milliframe_guard.UnverifiedAnswerError`.
     """
 
@@ -229,8 +232,9 @@ class Sanitized:
 
     ``verdict`` is the pack's own word: ``pass`` (hand on the input as it came), ``sanitized`` (hand on ``payload``,
     the input with ``removed`` taken out) or ``quarantine`` (hand on nothing: ``payload`` is ``None``). The payload is
-    rebuilt here from the input and the answer's list of removals, and checked against the digest the answer states
-    for it and against the custody record.
+    rebuilt here from the input and the answer's list of removals and checked against the digest the answer states for
+    it and against the custody record. The file the server or the CLI hands back must be that rebuild byte for byte:
+    the pack only takes stretches out, so nothing it hands on can hold a byte the input did not.
     """
 
     verdict: str

@@ -24,7 +24,7 @@ from agents import (
     input_guardrail,
     tool_output_guardrail,
 )
-from milliframe import MilliframeError
+from milliframe import MilliframeError, VerificationError
 
 from .core import Guard
 from .messages import explain
@@ -52,7 +52,8 @@ def payload_output_guardrail(
     server (``MCPServerStdio(..., tool_output_guardrails=[...])``). A clean result is allowed as it is. A result with
     stretches taken out reaches the model as the sanitized text, in place of the original (the SDK's
     ``reject_content`` with that text as the message). A quarantined result is replaced by a short note, or stops the
-    run (``on_quarantine="raise"``). When the check cannot run, the result is withheld unless ``fail_open``.
+    run (``on_quarantine="raise"``). When the check cannot run, the result is withheld unless ``fail_open``. An answer
+    that does not hold to its custody record is withheld whatever ``fail_open`` says.
     """
     if on_quarantine not in ("reject", "raise"):
         raise ValueError('on_quarantine is "reject" or "raise".')
@@ -66,6 +67,11 @@ def payload_output_guardrail(
         try:
             result = await asyncio.to_thread(checker.sanitize_payload, text, image_hosts=hosts)
         except (MilliframeError, ValueError) as err:
+            if isinstance(err, VerificationError):
+                return ToolGuardrailFunctionOutput.reject_content(
+                    f"The tool result was withheld: Milliframe's answer about it does not hold. {explain(err, checker)}",
+                    output_info={"milliframe": "withheld"},
+                )
             if fail_open:
                 return ToolGuardrailFunctionOutput.allow(output_info={"milliframe": "unchecked"})
             return ToolGuardrailFunctionOutput.reject_content(
@@ -112,7 +118,8 @@ def payload_input_guardrail(
     The input's text goes through agent-payload-cdr. The tripwire is triggered when anything had to be taken out
     (Unicode tag characters that spell an instruction, an HTML comment, a terminal escape, remote image markup) or
     when the input was quarantined: the run then stops with ``InputGuardrailTripwireTriggered``, and ``output_info``
-    holds what was found. When the check cannot run, the tripwire is triggered unless ``fail_open``. The check runs
+    holds what was found. When the check cannot run, the tripwire is triggered unless ``fail_open``, and an answer
+    that does not hold to its custody record triggers it whatever ``fail_open`` says. The check runs
     before the model sees the input; ``run_in_parallel=True`` runs them side by side, as the SDK does by default.
     """
     checker = guard if guard is not None else Guard.from_env()
@@ -125,7 +132,8 @@ def payload_input_guardrail(
         try:
             result = await asyncio.to_thread(checker.sanitize_payload, text, as_text=True)
         except (MilliframeError, ValueError) as err:
-            return GuardrailFunctionOutput(output_info={"milliframe": explain(err, checker)}, tripwire_triggered=not fail_open)
+            unchecked = fail_open and not isinstance(err, VerificationError)
+            return GuardrailFunctionOutput(output_info={"milliframe": explain(err, checker)}, tripwire_triggered=not unchecked)
         info = result.to_dict()
         info.pop("text", None)  # what the user typed stays out of the record
         return GuardrailFunctionOutput(output_info=info, tripwire_triggered=result.blocked or bool(result.removed))

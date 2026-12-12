@@ -29,7 +29,7 @@ def _comments(data: bytes, options: Mapping[str, Any]) -> Scripted:
 
 
 def _calls(fake: FakeMilliframe, model: str | None = None) -> int:
-    analyses = [seen for seen in fake.requests if seen.method == "POST" and seen.path == "/v1/analyze"]
+    analyses = [seen for seen in fake.requests if (seen.method == "POST" and seen.path == "/v1/analyze") or seen.method == "CLI"]
     if model is None:
         return len(analyses)
     return sum(1 for seen in analyses if model in (seen.query.get("models") or "") or model in str(seen.body[:400]))
@@ -54,7 +54,7 @@ class CorpusTest(unittest.TestCase):
         return fake
 
     def test_one_call_for_the_texts_and_one_check_a_file(self) -> None:
-        for mode in ("self_hosted", "cloud"):
+        for mode in ("self_hosted", "cloud", "local_cli"):
             fake = self.fake(mode)
             passages = [
                 Passage("Page one of the clean file.", str(self.folder / "clean.pdf")),

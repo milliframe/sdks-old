@@ -1,6 +1,6 @@
 # milliframe-guard
 
-A PDF you hand to a model can hold a line in white text that tells the model what to do. A tool result can hold Unicode characters that spell an instruction and show up as nothing on screen. milliframe-guard is the Python library under Milliframe's agent and RAG integrations. It runs four checks on your own Milliframe server or on the Milliframe Cloud API, and gives the same result types either way.
+A PDF you hand to a model can hold a line in white text that tells the model what to do. A tool result can hold Unicode characters that spell an instruction and show up as nothing on screen. milliframe-guard is the Python library under Milliframe's agent and RAG integrations. It runs four checks on your own Milliframe server, through the Milliframe CLI on your machine or on the Milliframe Cloud API, and gives the same result types on each.
 
 ```sh
 pip install milliframe-guard
@@ -9,7 +9,7 @@ pip install milliframe-guard
 ```python
 from milliframe_guard import Guard
 
-guard = Guard.from_env()  # MILLIFRAME_UNIX_SOCKET, MILLIFRAME_SERVER_URL or MILLIFRAME_API_KEY
+guard = Guard.from_env()  # MILLIFRAME_UNIX_SOCKET, MILLIFRAME_SERVER_URL, MILLIFRAME_CLI or MILLIFRAME_API_KEY
 
 check = guard.audit_pdf("invoice.pdf")         # doc-forensics
 print(check.summary())                          # "doc-forensics flagged this file (verdict review) with 3 findings: ..."
@@ -22,15 +22,19 @@ guard.audit_office("order.docx")                # office-forensics: .docx .xlsx 
 guard.redact_pdf_to("release.pdf", "release.redacted.pdf", rules=["us_ssn", "email"])  # doc-redact
 ```
 
-`Guard(client)` also takes a `milliframe.Client` you built yourself: `Client(api_key=...)` for the Cloud API, or `Client.from_local_server(unix_socket="mf-sock/mf.sock")` for a server in a `--network=none` container.
+`Guard(client)` also takes a `milliframe.Client` you built yourself: `Client(api_key=...)` for the Cloud API, `Client.from_local_server(unix_socket="mf-sock/mf.sock")` for a server in a `--network=none` container, or `Client(runtime="local_nano", local_backend=SubprocessMfBackend(packs=[...], license_path="licence.jwt"))` for the CLI. From the environment, `MILLIFRAME_CLI` names the CLI (`mf`), `MILLIFRAME_PACKS` its pack files or their folder, and `MILLIFRAME_LICENSE` the licence. Set one destination. Two at once is refused.
 
 ## What you get back
 
-`Check`, `Sanitized` and `Redaction` hold the verdict, the findings and a `Custody` record. Before any of them is returned, the guard recomputes the custody digest, the SHA-256 of the bytes it sent and the digest of the answer's result. If one differs, it raises `UnverifiedAnswerError` and returns nothing.
+`Check`, `Sanitized` and `Redaction` hold the verdict, the findings and a `Custody` record. Before any of them is returned, the guard recomputes the custody digest, the SHA-256 of the bytes it sent, the digest of the answer's result and the digest of the file handed back. It also holds the record to the request it sent: the pack, your options and the output it asked for. A server that never got your options, because a proxy dropped them, still gets every other digest right, and a redaction without your terms would pass. If one differs, it raises `UnverifiedAnswerError` (an SDK `VerificationError`) and returns nothing.
 
-agent-payload-cdr writes no byte of its own. What it hands on is the input with some stretches removed. The guard rebuilds that text from the input and the answer's list of removals and holds it to the digest the answer states for it. So the text you hand on is the one the server vouched for.
+doc-redact's PDF and agent-payload-cdr's cleaned text come back with the answer from your own server and from the CLI. A Cloud job lists them as outputs, and the guard downloads them. `Redaction.pdf` holds the redacted file, or `None` where it didn't come back. A server too old to answer in parts still runs the checks, but a redaction or a cleaned text from it is refused, because the file it binds never arrives.
 
-`to_dict()` gives JSON for a model or a log. It leaves out evidence that quotes the file (`sample`, `text_before`, `text_after`), because a model that reads a hidden instruction may follow it. The full evidence stays on the object.
+agent-payload-cdr writes no byte of its own. What it hands on is the input with some stretches removed. The guard rebuilds that text from the input and the answer's list of removals and holds it to the digest the answer states for it. Text handed back has to be that rebuild byte for byte. So the text you hand on has no byte the input didn't have.
+
+doc-forensics names the file's own text by its SHA-256: what hidden text says, what an edit changed, a form field's name. `audit_pdf(path, evidence_text=True)` asks for the text too. `to_dict()` gives JSON for a model or a log, and it leaves out every member that quotes the file (`sample`, `text_before`, `text_after`, `field`, `producer`, `creator`, `application`), because a model that reads a hidden instruction may follow it. Their digests stay. The full evidence stays on the object, and `to_dict(include_text=True)` shows it.
+
+`redact_pdf_to(source, target)` keeps a file already at `target`. With `overwrite=True` it replaces a PDF there, and nothing else.
 
 ## Many texts at once
 
@@ -42,7 +46,7 @@ On the Cloud API each call is one scan. `guard.sanitize_texts(pages)` sends many
 
 ## Tests without a network
 
-`milliframe_guard.testing.FakeMilliframe` runs a stand-in server in your test process. It speaks the routes of the Cloud API and of a self-hosted server, over TCP or a Unix socket, with real-shaped job envelopes and custody records, and answers what you script. It checks nothing itself.
+`milliframe_guard.testing.FakeMilliframe` runs a stand-in server in your test process. It speaks the routes of the Cloud API and of a self-hosted server, over TCP or a Unix socket, with real-shaped job envelopes, answers in parts and custody records, and answers what you script. `FakeMilliframe("local_cli")` stands in for the CLI as well, so you can see what reached it on its command line and on its standard input. It checks nothing itself.
 
 ```python
 from milliframe_guard.testing import FakeMilliframe, Scripted, reason

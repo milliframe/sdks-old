@@ -58,18 +58,22 @@ async def _session(fake: FakeMilliframe, mode: str, folder: Path) -> dict[str, A
 
 class OfficialClientTest(unittest.TestCase):
     def test_both_eras_with_the_official_client(self) -> None:
-        for mode, version in (("auto", "2026-07-28"), ("legacy", "2025-11-25")):
-            with tempfile.TemporaryDirectory() as folder, FakeMilliframe("cloud", deliver_payloads=True) as fake:
-                _script(fake)
-                seen = asyncio.run(_session(fake, mode, Path(folder)))
-                self.assertEqual(seen["version"], version, mode)
-                self.assertEqual(sorted(seen["tools"]), ["audit_office", "audit_pdf", "redact_pdf", "sanitize_agent_payload"])
-                for name, (is_error, structured, text) in seen["answers"].items():
-                    self.assertFalse(is_error, (mode, name, text))
-                    self.assertEqual(json.loads(text), structured)
-                    jsonschema.validate(structured, seen["tools"][name].output_schema)
-                self.assertEqual(seen["answers"]["sanitize_agent_payload"][1]["text"], "ok")
-                self.assertEqual((Path(folder) / f"{mode}.pdf").read_bytes(), b"%PDF-1.7 redacted")
+        for where in ("self_hosted", "cloud", "local_cli"):
+            for mode, version in (("auto", "2026-07-28"), ("legacy", "2025-11-25")):
+                self._session(where, mode, version)
+
+    def _session(self, where: str, mode: str, version: str) -> None:
+        with tempfile.TemporaryDirectory() as folder, FakeMilliframe(where, unix_socket=(where == "self_hosted")) as fake:
+            _script(fake)
+            seen = asyncio.run(_session(fake, mode, Path(folder)))
+            self.assertEqual(seen["version"], version, mode)
+            self.assertEqual(sorted(seen["tools"]), ["audit_office", "audit_pdf", "redact_pdf", "sanitize_agent_payload"])
+            for name, (is_error, structured, text) in seen["answers"].items():
+                self.assertFalse(is_error, (mode, name, text))
+                self.assertEqual(json.loads(text), structured)
+                jsonschema.validate(structured, seen["tools"][name].output_schema)
+            self.assertEqual(seen["answers"]["sanitize_agent_payload"][1]["text"], "ok")
+            self.assertEqual((Path(folder) / f"{mode}.pdf").read_bytes(), b"%PDF-1.7 redacted")
 
 
 class DeclaredSchemaTest(unittest.TestCase):
@@ -81,8 +85,8 @@ class DeclaredSchemaTest(unittest.TestCase):
         for schema in (AUDIT_OUTPUT, SANITIZE_OUTPUT, REDACT_OUTPUT):
             jsonschema.Draft202012Validator.check_schema(schema)
         with tempfile.TemporaryDirectory() as folder:
-            for mode in ("self_hosted", "cloud"):
-                with FakeMilliframe(mode, unix_socket=(mode == "self_hosted"), deliver_payloads=True) as fake:
+            for mode in ("self_hosted", "cloud", "local_cli"):
+                with FakeMilliframe(mode, unix_socket=(mode == "self_hosted")) as fake:
                     _script(fake)
                     toolbox = Toolbox(fake.guard())
                     tools = {tool.name: tool for tool in toolbox.tools()}
@@ -97,9 +101,6 @@ class DeclaredSchemaTest(unittest.TestCase):
                     for name, arguments in cases.items():
                         jsonschema.validate(arguments, dict(tools[name].input_schema))
                         result = tools[name].run(arguments)
-                        if name == "redact_pdf" and mode == "self_hosted":
-                            self.assertTrue(result.is_error)  # a self-hosted server hands back no file today
-                            continue
                         self.assertFalse(result.is_error, (mode, name, result.text))
                         jsonschema.validate(dict(result.structured or {}), dict(tools[name].output_schema or {}))
 

@@ -11,6 +11,7 @@ import { createInterface } from 'node:readline';
 import { after, before, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { VerificationError } from 'milliframe';
 import { PayloadGuard, GuardConfigError, UnverifiedAnswerError, guardTools, rebuildPayload } from '../dist/index.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -45,7 +46,7 @@ for (const mode of ['self_hosted', 'cloud']) {
 			assert.equal(result.text, 'Build passed. All green.');
 			assert.deepEqual(result.removed.map((r) => [r.code, r.byteOffset, r.bytes]), [['MCP_STRIPPED_HTML_COMMENT', 13, 60]]);
 			assert.equal(result.where, mode);
-			for (const name of ['receipt', 'input', 'sanitized_payload']) assert.ok(result.custody.checked.includes(name), name);
+			for (const name of ['receipt', 'input', 'result', 'request', 'sanitized_payload']) assert.ok(result.custody.checked.includes(name), name);
 			if (mode === 'cloud') {
 				assert.ok(result.custody.checked.includes('events_jsonl'));
 				assert.ok(result.custody.signed);
@@ -90,6 +91,69 @@ for (const mode of ['self_hosted', 'cloud']) {
 		});
 	});
 }
+
+for (const mode of ['self_hosted', 'cloud']) {
+	describe(`an answer to another request on ${mode}`, () => {
+		let fake;
+		before(async () => {
+			fake = await startFake(mode === 'cloud' ? ['--mode', 'cloud', '--drop-options'] : ['--unix', '--drop-options']);
+		});
+		after(async () => fake.stop());
+
+		it('is refused: a server that never got the options still gets every other digest right', async () => {
+			const guard = PayloadGuard.fromEnv(fake.env, { pollIntervalMs: 10 });
+			await assert.rejects(guard.sanitize(INJECTED, { asText: true, imageHosts: ['docs.example.org'] }), (err) => {
+				assert.ok(err instanceof UnverifiedAnswerError && err instanceof VerificationError);
+				assert.match(err.problems.join(' '), /params_sha256 is not the hash of the request that was sent/);
+				return true;
+			});
+			for (const failOpen of [false, true]) {
+				const tools = guardTools({ read_log: { execute: async () => INJECTED } }, { guard, failOpen });
+				const withheld = await tools.read_log.execute({}, {});
+				assert.equal(withheld.isError, true);
+				assert.match(withheld.content[0].text, /answer about it does not hold/);
+				assert.doesNotMatch(withheld.content[0].text, /deploy key/);
+			}
+		});
+	});
+}
+
+for (const mode of ['self_hosted', 'cloud']) {
+	describe(`a record that binds no result on ${mode}`, () => {
+		let fake;
+		before(async () => {
+			fake = await startFake(mode === 'cloud' ? ['--mode', 'cloud', '--unbound-result'] : ['--unix', '--unbound-result']);
+		});
+		after(async () => fake.stop());
+
+		it('is refused: nothing vouches for the answer', async () => {
+			const guard = PayloadGuard.fromEnv(fake.env, { pollIntervalMs: 10 });
+			await assert.rejects(guard.sanitize(INJECTED, { asText: true }), (err) => {
+				assert.ok(err instanceof UnverifiedAnswerError);
+				assert.match(err.message, /binds no result|does not bind the answer's result/);
+				return true;
+			});
+		});
+	});
+}
+
+describe('a server from before answers in parts', () => {
+	let fake;
+	before(async () => {
+		fake = await startFake(['--unix', '--before-parts']);
+	});
+	after(async () => fake.stop());
+
+	it('passes what binds no text and refuses what binds text it did not hand back', async () => {
+		const guard = PayloadGuard.fromEnv(fake.env);
+		assert.equal((await guard.sanitize('nothing hidden', { asText: true })).verdict, 'pass');
+		await assert.rejects(guard.sanitize(INJECTED, { asText: true }), (err) => {
+			assert.ok(err instanceof UnverifiedAnswerError);
+			assert.match(err.message, /newer engine image/);
+			return true;
+		});
+	});
+});
 
 describe('when the check cannot run', () => {
 	let fake;

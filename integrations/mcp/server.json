@@ -36,6 +36,27 @@
 					"format": "string"
 				},
 				{
+					"name": "MILLIFRAME_CLI",
+					"description": "The Milliframe CLI (mf) on this machine, by path or by name. Files stay on this machine.",
+					"isRequired": false,
+					"isSecret": false,
+					"format": "string"
+				},
+				{
+					"name": "MILLIFRAME_PACKS",
+					"description": "With MILLIFRAME_CLI: the pack files it runs, or their folder, separated by ':'.",
+					"isRequired": false,
+					"isSecret": false,
+					"format": "string"
+				},
+				{
+					"name": "MILLIFRAME_LICENSE",
+					"description": "With MILLIFRAME_CLI: the licence file its packs run under.",
+					"isRequired": false,
+					"isSecret": false,
+					"format": "filepath"
+				},
+				{
 					"name": "MILLIFRAME_API_KEY",
 					"description": "API key for the Milliframe Cloud API. The free Sandbox has 200 document scans a month.",
 					"isRequired": false,

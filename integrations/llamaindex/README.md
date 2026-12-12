@@ -1,6 +1,6 @@
 # llama-index-postprocessor-milliframe
 
-A PDF can hold a line in white text that no reader sees. Load it into a LlamaIndex index and the line goes in with the rest. When a query retrieves that page, the line reaches the model, which may follow it. This package checks retrieved passages, and the files they came from, with Milliframe before they go into a prompt. The checks run on your own Milliframe server or on the Milliframe Cloud API.
+A PDF can hold a line in white text that no reader sees. Load it into a LlamaIndex index and the line goes in with the rest. When a query retrieves that page, the line reaches the model, which may follow it. This package checks retrieved passages, and the files they came from, with Milliframe before they go into a prompt. The checks run on your own Milliframe server, through the Milliframe CLI on your machine, or on the Milliframe Cloud API.
 
 ```sh
 pip install llama-index-postprocessor-milliframe
@@ -29,6 +29,6 @@ The same checks, before the text is embedded. Each node that goes on carries fla
 
 ## Where files go
 
-One environment variable decides. `MILLIFRAME_UNIX_SOCKET` is your own server's socket and files stay on your machine. `MILLIFRAME_SERVER_URL` is your server's address. `MILLIFRAME_API_KEY` is the Cloud API, where the free Sandbox has 200 document scans a month. Or pass `guard=` a `milliframe_guard.Guard`. On the Cloud API each call is one scan, which is why passages go many to a call. Each answer's custody digest is recomputed before it is used.
+One environment variable decides. `MILLIFRAME_UNIX_SOCKET` is your own server's socket and files stay on your machine. `MILLIFRAME_SERVER_URL` is your server's address. `MILLIFRAME_CLI` is the Milliframe CLI on your machine, with `MILLIFRAME_PACKS` and `MILLIFRAME_LICENSE`. `MILLIFRAME_API_KEY` is the Cloud API, where the free Sandbox has 200 document scans a month. Or pass `guard=` a `milliframe_guard.Guard`. On the Cloud API each call is one scan, which is why passages go many to a call. Each answer's custody digest is recomputed before it is used.
 
 The packs are described at [milliframe.com/models](https://milliframe.com/models?ref=llamaindex_hub). Licensed under the [Apache License 2.0](LICENSE).
