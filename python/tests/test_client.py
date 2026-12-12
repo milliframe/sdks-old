@@ -28,6 +28,7 @@ from milliframe import (
     PermissionDeniedError,
     RateLimitError,
     ValidationError,
+    VerificationError,
     compute_custody_digest,
     sha256_bytes,
 )
@@ -382,8 +383,10 @@ class CloudClientTest(_LoopbackMixin, unittest.TestCase):
         )
         self.storage_responder = lambda _req: (200, {}, b"tampered-bytes")
         client = Client(api_key="test-token", base_url=self.base_url, max_retries=0)
-        with self.assertRaisesRegex(MilliframeError, "SHA-256 verification"):
+        with self.assertRaisesRegex(VerificationError, "SHA-256 verification") as caught:
             client.download_output(job, verify_digest=True)
+        self.assertIsInstance(caught.exception, MilliframeError)
+        self.assertEqual(caught.exception.problems, ("output_media is not the file the job's custody record binds",))
         # Opting out of digest check returns raw bytes.
         self.assertEqual(client.download_output(job, verify_digest=False), b"tampered-bytes")
 

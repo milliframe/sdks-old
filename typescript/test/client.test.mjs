@@ -15,6 +15,7 @@ import {
 	PermissionDeniedError,
 	RateLimitError,
 	ValidationError,
+	VerificationError,
 	computeCustodyDigest,
 	sha256Bytes
 } from '../dist/index.js';
@@ -263,7 +264,12 @@ test('downloadOutput rejects tampered bytes unless verifyDigest is false', async
 	storage.setHandler(() => ({ status: 200, headers: {}, body: Buffer.from('corrupt-bytes') }));
 
 	const client = new MilliframeClient({ apiKey: 'test-ts-token', baseUrl: apiBase, maxRetries: 0 });
-	await assert.rejects(client.downloadOutput(job), /SHA-256 verification/);
+	await assert.rejects(client.downloadOutput(job), (err) => {
+		assert.ok(err instanceof VerificationError && err instanceof MilliframeError);
+		assert.match(err.message, /SHA-256 verification/);
+		assert.deepEqual(err.problems, ["output_media is not the file the job's custody record binds"]);
+		return true;
+	});
 	const raw = await client.downloadOutput(job, { verifyDigest: false });
 	assert.equal(new TextDecoder().decode(raw), 'corrupt-bytes');
 });

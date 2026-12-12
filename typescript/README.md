@@ -147,7 +147,7 @@ It also holds a job's receipt to the job's own request (`check.checkedFiles.requ
 
 ## Error handling
 
-Every error extends `MilliframeError`: `ApiError`, `AuthenticationError` (401), `PaymentRequiredError` (402), `PermissionDeniedError` (403), `NotFoundError` (404), `ConflictError` (409), `ValidationError` (400/422), `RateLimitError` (429), `ServiceUnavailableError` (503; `code` `not_open` while the hosted API is not open, thrown at once and never retried), `JobTimeoutError`, `LocalRuntimeError`, and `VerificationError` (an answer that does not match its own custody record, thrown by `analyze({ payload: true })` in place of a result, with each mismatch in `problems`).
+Every error extends `MilliframeError`: `ApiError`, `AuthenticationError` (401), `PaymentRequiredError` (402), `PermissionDeniedError` (403), `NotFoundError` (404), `ConflictError` (409), `ValidationError` (400/422), `RateLimitError` (429), `ServiceUnavailableError` (503; `code` `not_open` while the hosted API is not open, thrown at once and never retried), `JobTimeoutError`, `LocalRuntimeError`, and `VerificationError` (an answer that does not match its own custody record, thrown by `analyze({ payload: true })` in place of a result and by `downloadOutput(job)` for bytes that are not the ones the job binds, with each mismatch in `problems`).
 
 ## Enterprise licensing & custom rules
 

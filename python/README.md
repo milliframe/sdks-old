@@ -152,7 +152,7 @@ Every exception inherits from `milliframe.MilliframeError`:
 - `ApiError` (all HTTP errors including `5xx`, with `.status_code`, `.code`, `.reasons`, `.body`)
 - `JobTimeoutError` (polling timeout in `wait_for_job`)
 - `LocalRuntimeError` (missing local CLI, weights, or optional `milliframe[local]` extras)
-- `VerificationError` (an answer that does not match its own custody record, raised by `analyze(..., payload=True)` in place of a result; `.problems` lists each mismatch)
+- `VerificationError` (an answer that does not match its own custody record, raised by `analyze(..., payload=True)` in place of a result, and by `download_output(job, ...)` for bytes that are not the ones the job binds; `.problems` lists each mismatch)
 
 ## Enterprise licensing & custom rules
 

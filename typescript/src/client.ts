@@ -995,8 +995,9 @@ export class MilliframeClient<R extends ClientRuntime = 'cloud'> {
 		if (verifyDigest && expectedDigest !== null) {
 			const actual = await sha256Bytes(bytes);
 			if (actual !== expectedDigest) {
-				throw new MilliframeError(
-					`Downloaded artifact ${JSON.stringify(artifact)} failed SHA-256 verification: expected ${expectedDigest}, got ${actual}.`
+				throw new VerificationError(
+					`Downloaded artifact ${JSON.stringify(artifact)} failed SHA-256 verification: expected ${expectedDigest}, got ${actual}.`,
+					{ problems: [`${artifact} is not the file the job's custody record binds`] }
 				);
 			}
 		}

@@ -211,17 +211,19 @@ class SubprocessMfBackend(LocalNanoBackend):
         session_id: str | None,
     ) -> InferenceEvent:
         del model_versions, session_id
-        return InferenceEvent.from_dict(
-            self._run(
-                data=data,
-                file_path=file_path,
-                models=models,
-                model_options=model_options,
-                mode=mode,
-                output=output,
-                output_dir=output_dir,
-            )
+        printed = self._run(
+            data=data,
+            file_path=file_path,
+            models=models,
+            model_options=model_options,
+            mode=mode,
+            output=output,
+            output_dir=output_dir,
         )
+        try:
+            return InferenceEvent.from_dict(printed)
+        except (KeyError, TypeError, ValueError) as err:
+            raise LocalRuntimeError("The local CLI printed an event this SDK cannot read.") from err
 
     def analyze_payload(
         self,

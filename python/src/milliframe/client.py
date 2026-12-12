@@ -450,6 +450,12 @@ class Client:
             unix_socket=unix_socket,
         )
 
+    @property
+    def local_backend(self) -> LocalNanoBackend | None:
+        """The backend a ``runtime="local_nano"`` client runs files through (:class:`SubprocessMfBackend` for the
+        Milliframe CLI), or ``None`` on the Cloud API and a self-hosted server."""
+        return self._local_backend if self.runtime == "local_nano" else None
+
     def __enter__(self) -> Client:
         return self
 
@@ -888,7 +894,11 @@ class Client:
         artifact: str = "output_media",
         verify_digest: bool = True,
     ) -> bytes | Path:
-        """Download a job artifact by URL or :class:`BatchJob`, optionally verifying SHA-256."""
+        """Download a job artifact by URL or :class:`BatchJob`, optionally verifying SHA-256.
+
+        From a :class:`BatchJob`, bytes whose SHA-256 is not the one the job's custody record binds for ``artifact``
+        raise :class:`VerificationError` (unless ``verify_digest=False``), and nothing is written to ``destination``.
+        """
         expected_sha256: str | None = None
         if isinstance(url_or_job, BatchJob):
             url, expected_sha256 = self._resolve_job_artifact(url_or_job, artifact)
@@ -911,9 +921,10 @@ class Client:
         if verify_digest and expected_sha256 is not None:
             actual = sha256_bytes(data)
             if not hmac.compare_digest(actual, expected_sha256):
-                raise MilliframeError(
+                raise VerificationError(
                     f"Downloaded artifact {artifact!r} failed SHA-256 verification: "
-                    f"expected {expected_sha256}, got {actual}."
+                    f"expected {expected_sha256}, got {actual}.",
+                    problems=(f"{artifact} is not the file the job's custody record binds",),
                 )
 
         if destination is not None:

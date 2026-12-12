@@ -173,6 +173,16 @@ def _fake_local_event(model_id: str = "pii-video") -> dict[str, Any]:
 
 
 class LocalNanoTest(unittest.TestCase):
+    def test_an_event_the_sdk_cannot_read_is_a_local_runtime_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            stub, _ = _stand_in(tmp, event={"schema_version": "1.0.0"})
+            pack_file = tmp / "doc-forensics.pack"
+            pack_file.write_bytes(b"pack")
+            client = Client(runtime="local_nano", local_backend=SubprocessMfBackend(packs=[pack_file], mf_bin=str(stub)))
+            with self.assertRaisesRegex(LocalRuntimeError, "printed an event this SDK cannot read"):
+                client.analyze(b"%PDF-1.7", model="doc-forensics")
+
     def test_onnx_nano_missing_extras_guidance(self) -> None:
         def fail_import(name: str) -> Any:
             raise ImportError(f"No module named {name}")
