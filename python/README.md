@@ -74,6 +74,8 @@ event = local.analyze(
 print(event.ok, event.fused_verdict, [c.code for c in event.reason_codes])
 ```
 
+A doc-forensics finding names the file's own text by its SHA-256: what hidden text says, what an edit changed, a form field's name. Pass `model_options={"doc-forensics": {"evidence_text": True}}` to get the text beside each digest. The pack takes no other option.
+
 Two packs hand back a file in place of yours. doc-redact gives the redacted PDF, and agent-payload-cdr gives the message with its hidden text taken out. Ask for it with `payload=True`:
 
 ```python
@@ -113,7 +115,7 @@ nano_client = Client(
 print(nano_client.status().message)
 ```
 
-`SubprocessMfBackend` runs `mf analyze` once a call and gives it the file and your `model_options` on its standard input, never on its command line: any user of the machine can read a command line (`ps`), and doc-redact's options name what a document is redacted of.
+`SubprocessMfBackend` runs `mf analyze` once a call and gives it the file and your `model_options` on its standard input, never on its command line: any user of the machine can read a command line (`ps`), and doc-redact's options name what a document is redacted of. With `output_dir`, the CLI writes what `output` asks for and its receipt binds that: `"both"` (the default) writes the file a pack hands on, and `"json"` writes none.
 
 ### Offline custody digest & webhook verification
 

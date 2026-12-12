@@ -284,7 +284,7 @@ class LocalNanoTest(unittest.TestCase):
             event = client.analyze(
                 b"%PDF-1.7 raw bytes",
                 model="doc-forensics",
-                model_options={"doc-forensics": {"max_pages": 10}},
+                model_options={"doc-forensics": {"evidence_text": True}},
             )
             assert isinstance(event, InferenceEvent)
             self.assertEqual(event.model_versions["doc-forensics"], "2027.01")
@@ -295,7 +295,7 @@ class LocalNanoTest(unittest.TestCase):
                 ["analyze", "--pack", str(pack_file), "--models", "doc-forensics", "--mode", "enforce", "--files-from", "-"],
             )
             self.assertEqual(len(seen["asked"]), 1)
-            self.assertEqual(seen["asked"][0]["model_options"], {"doc-forensics": {"max_pages": 10}})
+            self.assertEqual(seen["asked"][0]["model_options"], {"doc-forensics": {"evidence_text": True}})
             # Temp file created for raw bytes should have been cleaned up.
             self.assertTrue(Path(seen["asked"][0]["file"]).name.startswith("milliframe_"))
             self.assertFalse(Path(seen["asked"][0]["file"]).exists())

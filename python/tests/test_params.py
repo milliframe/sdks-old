@@ -133,7 +133,7 @@ class BindingTest(unittest.TestCase):
             with self.subTest(model_options=model_options):
                 self.assertEqual(compute_params_sha256(["doc-redact"], model_options=model_options, output="json"), nothing)  # type: ignore[arg-type]
         # Options for a pack that did not run are no part of the request it ran.
-        self.assertEqual(compute_params_sha256(["doc-redact"], model_options={"doc-forensics": {"max_pages": 1}}, output="json"), nothing)
+        self.assertEqual(compute_params_sha256(["doc-redact"], model_options={"doc-forensics": {"evidence_text": True}}, output="json"), nothing)
 
     def test_tuples_are_lists_as_json_writes_them(self) -> None:
         listed = {"doc-redact": {"deny_terms": TERMS, "regions": [{"page": 1, "bbox_pt": [1, 2, 3, 4]}]}}

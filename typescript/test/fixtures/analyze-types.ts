@@ -1,6 +1,6 @@
 // Compile-time checks (test/types.test.mjs runs tsc over this file): the client's runtime decides what analyze()
 // is typed as, with no cast, so the README's blocks compile under `strict` as written.
-import { MilliframeClient, type Analysis, type AnalyzeOptions, type BatchJob, type InferenceEvent } from '../../dist/index.js';
+import { MilliframeClient, type Analysis, type AnalyzeOptions, type BatchJob, type DocForensicsOptions, type InferenceEvent, type ModelOptionsMap } from '../../dist/index.js';
 
 export async function cloudJob(): Promise<BatchJob> {
 	const cloud = new MilliframeClient({ apiKey: 'mf_key' });
@@ -71,4 +71,15 @@ export async function optionsTypedAsBefore(options: AnalyzeOptions): Promise<Inf
 export async function aFlagKnownOnlyAtRunTime(flag: boolean): Promise<InferenceEvent | Analysis> {
 	const local = MilliframeClient.fromLocalServer();
 	return local.analyze({ data: new Uint8Array([1]), payload: flag });
+}
+
+export function docForensicsOptions(): ModelOptionsMap {
+	const asked: DocForensicsOptions = { evidence_text: true };
+	// @ts-expect-error doc-forensics takes evidence_text alone: max_pages is no option of it
+	const retired: DocForensicsOptions = { max_pages: 10 };
+	void retired;
+	// @ts-expect-error nor inside the map of every pack's options
+	const inMap: ModelOptionsMap = { 'doc-forensics': { checks: ['fonts'] } };
+	void inMap;
+	return { 'doc-forensics': asked };
 }

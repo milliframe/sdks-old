@@ -57,27 +57,18 @@ export interface PiiVideoOptions {
 }
 
 /**
- * The contract's options for doc-forensics (batch-job.v1 `$defs.doc_forensics_options`). The doc-forensics engine takes
- * no `model_options` today: a request or job that sets any of these is refused (`request_refused`). The type is kept
- * for 0.1.x compatibility and will follow the contract when the two are aligned.
+ * Options of doc-forensics (batch-job.v1 `$defs.doc_forensics_options`). The pack runs every family of its rules and
+ * takes no other member: a request that sets one is refused.
  */
 export interface DocForensicsOptions {
-	/** @deprecated Refused by the doc-forensics engine, which runs every check of its pack. */
-	checks?: Array<
-		| 'xref_revisions'
-		| 'fonts'
-		| 'fake_redactions'
-		| 'hidden_text'
-		| 'arithmetic'
-		| 'image_exif_dqt'
-		| 'c2pa'
-	>;
-	/** @deprecated Refused by the doc-forensics engine. */
-	suppress_benign_resaves?: boolean;
-	/** @deprecated Refused by the doc-forensics engine. */
-	include_visible_text?: boolean;
-	/** @deprecated Refused by the doc-forensics engine. */
-	max_pages?: number;
+	/**
+	 * Put the file's own text into the answer beside its digest: what hidden or injected text says (`sample`), what a
+	 * later revision changed (`text_before`, `text_after`), a form field's name (`field`) and the names the file gives
+	 * the software that wrote it (`producer`, `creator`). Each is stated by the SHA-256 of that same text whether or not
+	 * it is asked for (`sample_sha256` and so on), so an answer without the text names the same text as one with it.
+	 * Default `false`: an answer states no text of the file.
+	 */
+	evidence_text?: boolean;
 }
 
 export interface VideoInpaintMaskRegion {

@@ -127,7 +127,7 @@ test('every other pack is bound as it came, and a pack given no options object i
 			'  "output": "json"\n}\n'
 	));
 	const nothing = await digest(['doc-redact'], undefined);
-	for (const modelOptions of [{ 'doc-redact': null }, { 'doc-redact': ['a b c'] }, { 'doc-redact': 'all' }, ['doc-redact'], {}, { 'doc-forensics': { max_pages: 1 } }]) {
+	for (const modelOptions of [{ 'doc-redact': null }, { 'doc-redact': ['a b c'] }, { 'doc-redact': 'all' }, ['doc-redact'], {}, { 'doc-forensics': { evidence_text: true } }]) {
 		assert.equal(await digest(['doc-redact'], modelOptions), nothing, JSON.stringify(modelOptions));
 	}
 	// A model's name is never looked up among an object's inherited members.

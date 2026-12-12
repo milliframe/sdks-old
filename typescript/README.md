@@ -73,6 +73,8 @@ const event = await local.analyze({
 console.log(event.ok, event.fused_verdict, event.reason_codes.map((c) => c.code));
 ```
 
+A doc-forensics finding names the file's own text by its SHA-256: what hidden text says, what an edit changed, a form field's name. Pass `modelOptions: { 'doc-forensics': { evidence_text: true } }` to get the text beside each digest. The pack takes no other option, and `DocForensicsOptions` types that one.
+
 Two packs hand back a file in place of yours. doc-redact gives the redacted PDF, and agent-payload-cdr gives the message with its hidden text taken out. Ask for it with `payload: true`:
 
 ```ts

@@ -580,7 +580,7 @@ class SelfHostedClientTest(_LoopbackMixin, unittest.TestCase):
             filename="invoice.pdf",
             model="doc-forensics",
             mode="shadow",
-            model_options={"doc-forensics": {"max_pages": 50}},
+            model_options={"doc-forensics": {"evidence_text": True}},
             session_id="sess_test_0001",
         )
         assert isinstance(event, InferenceEvent)
@@ -596,7 +596,7 @@ class SelfHostedClientTest(_LoopbackMixin, unittest.TestCase):
         self.assertEqual(post_req["headers"]["x-mf-session-id"], "sess_test_0001")
         self.assertEqual(
             json.loads(post_req["headers"]["x-mf-model-options"]),
-            {"doc-forensics": {"max_pages": 50}},
+            {"doc-forensics": {"evidence_text": True}},
         )
         self.assertNotIn("authorization", post_req["headers"])
 

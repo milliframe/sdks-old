@@ -416,7 +416,7 @@ test('self-hosted local server status, health, direct analyze, and nested refusa
 		filename: 'doc.pdf',
 		model: 'doc-forensics',
 		mode: 'shadow',
-		modelOptions: { 'doc-forensics': { max_pages: 25 } },
+		modelOptions: { 'doc-forensics': { evidence_text: true } },
 		sessionId: 'sess_ts_local_1'
 	});
 	assert.equal(event.ok, true);
@@ -426,7 +426,7 @@ test('self-hosted local server status, health, direct analyze, and nested refusa
 	assert.equal(postReq.url, '/v1/analyze?models=doc-forensics&mode=shadow');
 	assert.equal(postReq.headers['content-type'], 'application/pdf');
 	assert.equal(postReq.headers['x-mf-session-id'], 'sess_ts_local_1');
-	assert.deepEqual(JSON.parse(postReq.headers['x-mf-model-options']), { 'doc-forensics': { max_pages: 25 } });
+	assert.deepEqual(JSON.parse(postReq.headers['x-mf-model-options']), { 'doc-forensics': { evidence_text: true } });
 	assert.equal(postReq.headers.authorization, undefined);
 
 	await assert.rejects(
